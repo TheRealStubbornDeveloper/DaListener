@@ -129,6 +129,27 @@ def app_sources() -> tuple[list[AppSource], bool]:
     ], unattributed or len(active) < len(candidates)
 
 
+def device_reader(device_id: str, microphone: bool):
+    """Stream a WASAPI device (microphone or output loopback) into frames."""
+
+    def read(stop, emit, ready):
+        from ..audio import AudioDeviceService
+
+        with audio_apartment():
+            devices = AudioDeviceService()
+            device = (devices.resolve_microphone(device_id, False) if microphone
+                      else devices.resolve_output_loopback(device_id, False))
+            if not device:
+                raise RuntimeError("The selected device is unavailable.")
+            with device.recorder(samplerate=RATE) as recorder:
+                ready()
+                while not stop.is_set():
+                    samples = recorder.record(numframes=FRAME_SAMPLES * 3).astype(np.float32)
+                    emit(samples.mean(axis=1) if samples.ndim == 2 else samples)
+
+    return read
+
+
 def capture_process(source: AppSource, stop, emit, ready) -> None:
     """Capture one Windows process tree without opening the mixed endpoint."""
     from ctypes.wintypes import DWORD, LPCWSTR

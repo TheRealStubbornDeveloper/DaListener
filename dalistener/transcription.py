@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import threading
 import time
 import uuid
@@ -48,6 +49,43 @@ def _register_windows_runtime_dirs() -> None:
     for directory in candidates:
         if directory.exists():
             _DLL_DIR_HANDLES.append(os.add_dll_directory(str(directory)))
+
+
+def _fast_parser(want_audio: bool):
+    """Parse only lines that changed in this pass, with no word timings."""
+    from moonshine_voice.moonshine_api import Transcript, TranscriptLine
+
+    def parse(transcript_ptr):
+        if not transcript_ptr:
+            return Transcript(lines=[])
+        transcript = transcript_ptr.contents
+        lines = []
+        for index in range(transcript.line_count):
+            raw = transcript.lines[index]
+            if not (raw.is_new or raw.is_updated or raw.has_text_changed or raw.have_speakers_changed):
+                continue
+            text = ctypes.string_at(raw.text).decode("utf-8", errors="ignore") if raw.text else ""
+            audio = None
+            if want_audio and raw.is_complete and (raw.is_updated or raw.is_new) and raw.audio_data and raw.audio_data_count:
+                audio = np.frombuffer(
+                    ctypes.string_at(raw.audio_data, raw.audio_data_count * 4), dtype=np.float32,
+                ).copy()
+            lines.append(TranscriptLine(
+                text=text,
+                start_time=float(raw.start_time),
+                duration=float(raw.duration),
+                line_id=int(raw.id),
+                is_complete=bool(raw.is_complete),
+                is_updated=bool(raw.is_updated),
+                is_new=bool(raw.is_new),
+                has_text_changed=bool(raw.has_text_changed),
+                have_speakers_changed=bool(raw.have_speakers_changed),
+                last_transcription_latency_ms=int(raw.last_transcription_latency_ms),
+                audio_data=audio,
+            ))
+        return Transcript(lines=lines)
+
+    return parse
 
 
 class MoonshineEngine:
@@ -114,6 +152,14 @@ class MoonshineEngine:
                 "vad_max_segment_duration": str(max_segment_seconds),
             },
         )
+        # The stock parser converts every line's audio and word timings on every
+        # streaming pass, which grows with meeting length. Stream only acts on
+        # per-pass flags, and DaListener reads text, timings, line id, and final
+        # audio, so parse just the changed lines.
+        try:
+            self.transcriber._parse_transcript = _fast_parser(self.enable_finalizer)
+        except (AttributeError, ImportError) as exc:
+            progress(f"Moonshine: stock transcript parser in use ({exc})")
         progress("Moonshine: streaming model loaded successfully.")
         if not self.enable_finalizer:
             progress("Whisper finalizer disabled for this transcription job.")

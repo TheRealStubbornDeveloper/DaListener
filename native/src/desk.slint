@@ -73,6 +73,10 @@ export component Desk inherits Window {
     in-out property <string> model: "";
     in-out property <string> secret;
     in-out property <bool> strict;
+    in-out property <string> names: "Vlad,Vladimir";
+    in-out property <[string]> source-labels: ["Zoom (auto)"];
+    in-out property <int> source-index;
+    in-out property <string> source-picked;
     in-out property <bool> busy;
     in-out property <bool> live;
     in-out property <bool> paused;
@@ -86,6 +90,9 @@ export component Desk inherits Window {
     in-out property <int> selected: -1;
     in-out property <string> detail;
     in-out property <string> note;
+    in-out property <string> topic;
+    in-out property <string> understanding;
+    in-out property <string> byline;
     in-out property <string> search;
     in-out property <bool> more;
     in-out property <int> offset;
@@ -134,6 +141,7 @@ export component Desk inherits Window {
             if !root.overlay: HorizontalLayout {
                 Label { text: root.page == "Home" ? "Meeting assistant" : root.page; font-size: 27px; font-weight: 650; }
                 Rectangle { horizontal-stretch: 1; }
+                if root.topic != "": Label { text: "Topic  ·  " + root.topic; color: Palette.color-scheme == ColorScheme.dark ? #87ecd0 : #007365; font-size: 14px; vertical-alignment: center; }
                 if root.live: Action { text: "Open assistant"; clicked => { root.action("pop"); } }
                 if root.busy: Action { text: root.live ? "End meeting" : "Cancel"; clicked => { root.action("stop"); } }
             }
@@ -147,11 +155,21 @@ export component Desk inherits Window {
                         padding: 26px; spacing: 12px;
                         Label { text: "ZOOM WORKPLACE"; color: #87ecd0; font-size: 12px; letter-spacing: 1.5px; font-weight: 700; }
                         Label { text: root.live ? "Meeting in progress" : root.zoom ? "Zoom is open" : "Ready for your next meeting"; color: white; font-size: 25px; font-weight: 650; }
-                        Label { text: root.live ? root.provider : "Join with computer audio. Only Zoom playback will be captured."; color: #cee5e3; }
+                        Label { text: root.live ? root.provider : "Only the chosen audio source is captured. The microphone stays off."; color: #cee5e3; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Label { text: "Audio source"; color: #cee5e3; vertical-alignment: center; }
+                            ComboBox {
+                                model: root.source-labels;
+                                current-index <=> root.source-index;
+                                selected(value) => { root.source-picked = value; root.action("source"); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
                         HorizontalLayout {
                             spacing: 10px;
                             Action { primary: true; text: root.live ? "Return to live" : root.busy ? "Preparing…" : "Start assistant"; enabled: !root.busy || root.live; clicked => { root.action(root.live ? "Live" : "start"); } }
-                            Button { text: "Check audio"; enabled: !root.busy; clicked => { root.action("scan"); } }
+                            Button { text: "Check audio"; enabled: !root.busy || root.live; clicked => { root.action("scan"); } }
                             Rectangle { horizontal-stretch: 1; }
                         }
                     }
@@ -182,6 +200,7 @@ export component Desk inherits Window {
                 }
                 Label { text: root.mode == "Server" ? "Speech and question detection run here. The server receives text only." : "Local speech and question detection only."; }
                 CheckBox { text: "Only detect questions ending in a question mark"; checked <=> root.strict; enabled: !root.busy; }
+                LineEdit { text <=> root.names; enabled: !root.busy; placeholder-text: "Your name(s) for question detection, comma separated"; }
                 if root.mode == "Server": VerticalLayout {
                     spacing: 7px;
                     Kicker { text: "OPENAI-COMPATIBLE PROVIDER"; }
@@ -223,7 +242,10 @@ export component Desk inherits Window {
                     Action { text: "Collapse"; clicked => { root.action("collapse"); } }
                     Action { text: root.compact ? "Expand" : "Compact"; clicked => { root.action("compact"); } }
                 }
+                if root.overlay && root.topic != "": Label { text: "Topic  ·  " + root.topic; color: #87ecd0; font-size: 12px; }
                 Label { text: root.question == "" ? "Waiting for a question…" : root.question; font-size: 18px; font-weight: 650; max-height: 78px; overflow: elide; }
+                if root.understanding != "": Label { text: "Understood as: " + root.understanding; color: #87ecd0; font-size: 13px; overflow: elide; }
+                if root.byline != "": Label { text: root.byline; color: #b7cacc; font-size: 12px; }
                 if !root.compact: Kicker { text: "SUGGESTED ANSWER"; }
                 answer-box := TextEdit { read-only: true; text: root.answer; placeholder-text: "Answer suggestions appear here."; font-size: root.large ? 21px : 16px; vertical-stretch: 2; min-height: 60px; }
                 HorizontalLayout {

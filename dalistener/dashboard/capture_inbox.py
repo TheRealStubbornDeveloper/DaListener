@@ -13,6 +13,7 @@ from ..models import TranscriptEvent
 
 EDITABLE_FIELDS = {
     "title", "kept", "pinned", "tags", "collection", "note", "summary", "trim_start", "trim_end", "generated",
+    "source_name",
 }
 
 

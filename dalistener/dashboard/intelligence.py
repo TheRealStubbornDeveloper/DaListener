@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from collections.abc import Callable
 
 from openai import AsyncOpenAI
 
+from ..assistant import name_in
 from .events import EventHub
 from .settings import OpenAISettingsStore
 
@@ -170,7 +170,4 @@ class OpenAIIntelligenceService:
 
 
 def watched_name(text: str, names: tuple[str, ...] = ("Vladimir", "Vlad")) -> str | None:
-    for name in names:
-        if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text, re.IGNORECASE):
-            return name
-    return None
+    return name_in(text, names)

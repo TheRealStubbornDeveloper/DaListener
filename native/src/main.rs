@@ -32,16 +32,52 @@ fn prefs() -> PathBuf {
 fn text(v: &Value) -> SharedString {
     v.as_str().unwrap_or_default().into()
 }
+fn preferred_source(saved: &Value) -> Value {
+    let source = &saved["source"];
+    if source.is_object() {
+        source.clone()
+    } else {
+        json!({"kind": "auto"})
+    }
+}
+fn same_source(a: &Value, b: &Value) -> bool {
+    a["kind"] == b["kind"] && a["id"] == b["id"]
+}
+fn source_index(sources: &[Value], wanted: &Value) -> i32 {
+    sources
+        .iter()
+        .position(|item| same_source(item, wanted))
+        .unwrap_or(0) as i32
+}
+fn answer_byline(confidence: &str, source: &str, score: f64) -> String {
+    match confidence {
+        "abstain" => "Not enough context".into(),
+        "library" => format!("Library match {score:.2} · {source}"),
+        _ => "From this meeting".into(),
+    }
+}
+fn display_items(items: &[Value], wanted: &Value) -> Vec<Value> {
+    if items.iter().any(|item| same_source(item, wanted)) {
+        return items.to_vec();
+    }
+    if wanted["kind"] == "app" || wanted["kind"] == "system" {
+        let mut shown = items.to_vec();
+        shown.push(wanted.clone());
+        return shown;
+    }
+    items.to_vec()
+}
 
 #[derive(Default)]
 struct Cards {
-    replies: VecDeque<(String, String)>,
+    replies: VecDeque<(String, String, String, String)>,
     index: usize,
 }
 impl Cards {
     fn push(&mut self, q: String) {
         let follow = self.index + 1 >= self.replies.len();
-        self.replies.push_back((q, String::new()));
+        self.replies
+            .push_back((q, String::new(), String::new(), String::new()));
         if self.replies.len() > 80 {
             self.replies.pop_front();
             self.index = self.index.saturating_sub(1);
@@ -50,7 +86,7 @@ impl Cards {
             self.index = self.replies.len() - 1;
         }
     }
-    fn current(&self) -> (String, String) {
+    fn current(&self) -> (String, String, String, String) {
         self.replies.get(self.index).cloned().unwrap_or_default()
     }
 }
@@ -60,6 +96,8 @@ struct App {
     pop: Desk,
     control: Option<Sender<Value>>,
     records: Vec<String>,
+    sources: Vec<Value>,
+    source: Value,
     revision: u64,
     cards: Cards,
     lines: VecDeque<String>,
@@ -71,8 +109,9 @@ impl App {
     fn options(&self) -> Value {
         let w = &self.main;
         json!({"mode":w.get_mode().as_str(),"model":w.get_model().as_str(),"base":w.get_base().as_str(),
-          "style":w.get_style().as_str(),"strict":w.get_strict(),
-          "theme":w.get_theme().as_str(),"large":w.get_large(),"pinned":self.pop.get_pinned(),"shortcuts":w.get_shortcuts()})
+          "style":w.get_style().as_str(),"strict":w.get_strict(),"names":w.get_names().as_str(),
+          "theme":w.get_theme().as_str(),"large":w.get_large(),"pinned":self.pop.get_pinned(),"shortcuts":w.get_shortcuts(),
+          "source":self.source.clone()})
     }
     fn remember_overlay(&self) {
         let p = &self.pop;
@@ -97,6 +136,12 @@ impl App {
             );
         }
     }
+    fn persist(&self) -> bool {
+        let path = prefs();
+        std::fs::create_dir_all(path.parent().unwrap())
+            .and_then(|_| std::fs::write(path, self.options().to_string()))
+            .is_ok()
+    }
     fn save(&self) {
         if self.main.get_base().contains(['@', '?', '#']) {
             self.main.set_warning(
@@ -104,17 +149,14 @@ impl App {
             );
             return;
         }
-        let path = prefs();
-        if std::fs::create_dir_all(path.parent().unwrap())
-            .and_then(|_| std::fs::write(path, self.options().to_string()))
-            .is_err()
-        {
-            self.main.set_message("Could not save preferences.".into());
-        } else {
+        if self.persist() {
             self.main.set_message("Preferences saved.".into());
+        } else {
+            self.main.set_message("Could not save preferences.".into());
         }
     }
-    fn load(&self) {
+    fn load(&mut self) {
+        let mut saved_source = json!({"kind": "auto"});
         if let Ok(v) = serde_json::from_slice::<Value>(&std::fs::read(prefs()).unwrap_or_default())
         {
             let w = &self.main;
@@ -131,8 +173,17 @@ impl App {
             w.set_theme(text(&v["theme"]));
             w.set_large(v["large"] == true);
             w.set_strict(v["strict"] == true);
+            saved_source = preferred_source(&v);
+            if let Some(names) = v["names"]
+                .as_str()
+                .map(str::trim)
+                .filter(|names| !names.is_empty())
+            {
+                w.set_names(names.into());
+            }
             self.pop.set_pinned(v["pinned"] != false);
         }
+        self.source = saved_source;
         if let Ok([x, y, width, height, compact, pin]) = serde_json::from_slice::<[i32; 6]>(
             &std::fs::read(prefs().with_file_name("overlay.json")).unwrap_or_default(),
         ) {
@@ -163,10 +214,13 @@ impl App {
         });
         p.set_warning(w.get_warning());
         p.set_transcript(w.get_transcript());
-        let (q, a) = self.cards.current();
+        p.set_topic(w.get_topic());
+        let (q, a, ask, byline) = self.cards.current();
         for win in [w, p] {
             win.set_question(q.as_str().into());
             win.set_answer(a.as_str().into());
+            win.set_understanding(ask.as_str().into());
+            win.set_byline(byline.as_str().into());
             win.set_counter(if self.cards.replies.is_empty() {
                 SharedString::default()
             } else {
@@ -234,6 +288,22 @@ impl App {
                 w.set_warning("".into());
                 self.save();
                 w.set_page("Home".into());
+            }
+            "scan" if self.control.is_some() => self.send(json!({"cmd":"sources"})),
+            "source" => {
+                let picked = w.get_source_picked().to_string();
+                let i = self
+                    .sources
+                    .iter()
+                    .position(|item| item["name"].as_str() == Some(picked.as_str()))
+                    .unwrap_or(0);
+                if let Some(chosen) = self.sources.get(i).cloned() {
+                    self.source = chosen;
+                    self.persist();
+                    if self.control.is_some() {
+                        self.send(json!({"cmd":"source","source":self.source.clone()}));
+                    }
+                }
             }
             "start" | "benchmark" | "validate" | "scan" if self.control.is_none() => {
                 let mut opts = self.options();
@@ -352,6 +422,18 @@ impl App {
                 w.set_detail(s);
                 w.set_note(text(&v["note"]));
             }
+            "topic" => w.set_topic(s),
+            "sources" => {
+                let items = display_items(
+                    &v["items"].as_array().cloned().unwrap_or_default(),
+                    &self.source,
+                );
+                let labels: Vec<SharedString> =
+                    items.iter().map(|item| text(&item["name"])).collect();
+                w.set_source_labels(ModelRc::from(labels.as_slice()));
+                w.set_source_index(source_index(&items, &self.source));
+                self.sources = items;
+            }
             "status" => w.set_message(s),
             "metrics" => {
                 w.set_metrics(s);
@@ -395,8 +477,13 @@ impl App {
                 }
             }
             "answer" => {
+                let confidence = v["confidence"].as_str().unwrap_or("meeting");
+                let source = v["source"].as_str().unwrap_or("");
+                let score = v["score"].as_f64().unwrap_or(0.0);
                 if let Some(card) = self.cards.replies.back_mut() {
                     card.1 = s.to_string();
+                    card.2 = v["ask"].as_str().unwrap_or("").to_string();
+                    card.3 = answer_byline(confidence, source, score);
                 }
             }
             "done" => {
@@ -436,11 +523,13 @@ fn main() -> Result<(), slint::PlatformError> {
         dispatch("quit");
         slint::CloseRequestResponse::KeepWindowShown
     });
-    let app = App {
+    let mut app = App {
         main: w.clone_strong(),
         pop,
         control: None,
         records: vec![],
+        sources: vec![json!({"kind": "auto", "name": "Zoom (auto)"})],
+        source: json!({"kind": "auto"}),
         revision: 0,
         cards: Cards::default(),
         lines: VecDeque::new(),
@@ -450,6 +539,7 @@ fn main() -> Result<(), slint::PlatformError> {
     app.load();
     app.sync();
     APP.with(|cell| *cell.borrow_mut() = Some(app));
+    dispatch("scan");
     let args = std::env::args().collect::<Vec<_>>();
     let has = |s: &str| args.iter().any(|arg| arg == s);
     if !has("--measure") || has("--tray-only") {
@@ -551,6 +641,37 @@ fn main() -> Result<(), slint::PlatformError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_preference_round_trips() {
+        assert_eq!(preferred_source(&json!({})), json!({"kind": "auto"}));
+        let app = json!({"kind": "app", "id": "b2", "pid": 11, "name": "Chrome"});
+        assert_eq!(preferred_source(&json!({"source": app.clone()})), app);
+        let items = vec![json!({"kind": "auto"}), app.clone()];
+        assert_eq!(source_index(&items, &app), 1);
+        assert_eq!(
+            source_index(&items, &json!({"kind": "app", "id": "gone"})),
+            0
+        );
+    }
+    #[test]
+    fn byline_formats_confidence() {
+        assert_eq!(answer_byline("abstain", "", 0.0), "Not enough context");
+        assert_eq!(
+            answer_byline("library", "Q3 planning", 0.94),
+            "Library match 0.94 · Q3 planning"
+        );
+        assert_eq!(answer_byline("meeting", "", 0.0), "From this meeting");
+    }
+    #[test]
+    fn missing_source_stays_in_the_picker() {
+        let items = vec![json!({"kind": "auto"}), json!({"kind": "app", "id": "c1"})];
+        let wanted = json!({"kind": "app", "id": "gone", "name": "Slack"});
+        let shown = display_items(&items, &wanted);
+        assert_eq!(shown.len(), 3);
+        assert_eq!(shown[2], wanted);
+        assert_eq!(source_index(&shown, &wanted), 2);
+        assert_eq!(display_items(&items, &items[0]).len(), 2);
+    }
     #[test]
     fn bounded_navigation() {
         let mut cards = Cards::default();

@@ -11,6 +11,8 @@ __pycache__/
 dist/
 build/
 models/
+*.mp4
+*.webp
 *.db
 *.db-shm
 *.db-wal

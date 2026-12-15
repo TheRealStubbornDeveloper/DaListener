@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, ValidationError
 from ..models import AudioFrame, SourceKind, TranscriptEvent, TranscriptionLanguage
 from ..transcription import MoonshineEngine
 from .capture_inbox import CaptureInbox
-from .windows_audio import FRAME_SAMPLES, RATE, AppSource, app_sources, audio_apartment, capture_process, process_loopback_available
+from .windows_audio import FRAME_SAMPLES, RATE, AppSource, app_sources, audio_apartment, capture_process, device_reader, process_loopback_available
 
 
 log = logging.getLogger(__name__)
@@ -90,24 +90,6 @@ class SoundSource:
                     pass
                 self.frames.put_nowait(frame)
         self._pending = samples[consumed:].copy()
-
-
-def _device_reader(device_id: str, microphone: bool):
-    def read(stop, emit, ready):
-        from ..audio import AudioDeviceService
-
-        with audio_apartment():
-            devices = AudioDeviceService()
-            device = devices.resolve_microphone(device_id, False) if microphone else devices.resolve_output_loopback(device_id, False)
-            if not device:
-                raise RuntimeError("The selected device is unavailable.")
-            with device.recorder(samplerate=RATE) as recorder:
-                ready()
-                while not stop.is_set():
-                    samples = recorder.record(numframes=FRAME_SAMPLES * 3).astype(np.float32)
-                    emit(samples.mean(axis=1) if samples.ndim == 2 else samples)
-
-    return read
 
 
 class SpeechTrack:
@@ -395,14 +377,14 @@ class BackgroundCapture:
         settings = self.settings
         desired = {}
         if settings.microphone and microphone:
-            desired[f"microphone:{microphone.id}"] = ("microphone", microphone.name, _device_reader(microphone.id, True))
+            desired[f"microphone:{microphone.id}"] = ("microphone", microphone.name, device_reader(microphone.id, True))
         if settings.mode == "output" or (settings.mode == "all" and not process_loopback_available()):
             if settings.mode == "output" and settings.output_id:
                 target = next((device for device in outputs if device.id == settings.output_id), None)
             else:
                 target = next((device for device in outputs if device.is_default), None)
             if target:
-                desired[f"output:{target.id}"] = (f"output:{target.id}", f"System audio · {target.name}", _device_reader(target.id, False))
+                desired[f"output:{target.id}"] = (f"output:{target.id}", f"System audio · {target.name}", device_reader(target.id, False))
             self.discovery_message = ("Waiting for speech from the selected output."
                                       if target else "Selected output unavailable.")
             if settings.microphone and not microphone:
