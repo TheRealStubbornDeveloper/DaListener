@@ -1,9 +1,13 @@
+param([switch]$Native, [switch]$UseExistingBuild)
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
 
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\build-release.ps1"
-if ($LASTEXITCODE -ne 0) { throw "The portable application build failed." }
+$BuildScript = if ($Native) { ".\build-native.ps1" } else { ".\build-release.ps1" }
+if (-not $UseExistingBuild) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $BuildScript
+    if ($LASTEXITCODE -ne 0) { throw "The portable application build failed." }
+}
 
 $Tools = Join-Path $Root "build\tools"
 $DotnetDir = Join-Path $Tools "dotnet"
@@ -29,8 +33,10 @@ if (-not (Test-Path $Wix)) {
 $env:DOTNET_ROOT = $DotnetDir
 $env:PATH = "$DotnetDir;$env:PATH"
 
-$Exe = Join-Path $Root "dist\DaListener\DaListener.exe"
-$Msi = Join-Path $Root "dist\DaListener-0.3.0-alpha.2-windows-x64.msi"
+$Payload = if ($Native) { "$Root\dist\DaListenerNative" } else { "$Root\dist\DaListener" }
+$Definition = if ($Native) { ".\packaging\windows\Native.wxs" } else { ".\packaging\windows\Package.wxs" }
+$Exe = Join-Path $Payload "DaListener.exe"
+$Msi = if ($Native) { "$Root\dist\DaListener-Native-0.1.1-windows-x64.msi" } else { "$Root\dist\DaListener-0.3.0-alpha.2-windows-x64.msi" }
 $SignTool = Get-Command "signtool.exe" -ErrorAction SilentlyContinue
 $Pfx = $env:DALISTENER_WINDOWS_SIGN_PFX
 $PfxPassword = $env:DALISTENER_WINDOWS_SIGN_PASSWORD
@@ -43,7 +49,7 @@ if ($Pfx -and $PfxPassword -and $SignTool) {
 }
 
 if (Test-Path $Msi) { Remove-Item -LiteralPath $Msi }
-& $Wix build ".\packaging\windows\Package.wxs" -arch x64 -bindpath "Payload=$Root\dist\DaListener" -out $Msi
+& $Wix build $Definition -arch x64 -bindpath "Payload=$Payload" -out $Msi
 if ($LASTEXITCODE -ne 0) { throw "WiX MSI build failed." }
 
 if ($Pfx -and $PfxPassword -and $SignTool) {

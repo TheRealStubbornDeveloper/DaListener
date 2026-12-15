@@ -17,8 +17,7 @@ try {
     if ($Health.app -eq "DaListener" -and $Health.status -eq "ready" -and $Health.api_version -ge 2 -and (Test-Path -LiteralPath $LaunchAuth)) {
         $LaunchToken = (Get-Content -LiteralPath $LaunchAuth -Raw | ConvertFrom-Json).launch_token
         if ($LaunchToken) {
-            $ExistingUrl = "http://127.0.0.1:8765/auth/exchange?token=$LaunchToken"
-            Start-Process $ExistingUrl
+            Start-Process -FilePath $Python -ArgumentList "-m", "dalistener.dashboard.server" -WorkingDirectory $Root
             Write-Host "DaListener was already running and has been opened." -ForegroundColor Green
             exit 0
         }

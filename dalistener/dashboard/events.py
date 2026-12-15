@@ -40,7 +40,7 @@ class EventHub:
 
     def subscribe(self, since: int = 0) -> asyncio.Queue[DashboardEvent]:
         queue: asyncio.Queue[DashboardEvent] = asyncio.Queue(maxsize=500)
-        for event in self._replay:
+        for event in list(self._replay)[-queue.maxsize:]:
             if event.sequence > since:
                 queue.put_nowait(event)
         self._subscribers.add(queue)

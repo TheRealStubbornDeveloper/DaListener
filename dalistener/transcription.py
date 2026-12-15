@@ -182,11 +182,9 @@ class MoonshineEngine:
         text = str(getattr(line, "text", "")).strip()
         if not text:
             return
-        line_id = str(
-            getattr(line, "line_id", None)
-            or getattr(line, "lineId", None)
-            or getattr(line, "id", None)
-            or uuid.uuid4()
+        line_id = next(
+            (str(value) for name in ("line_id", "lineId", "id") if (value := getattr(line, name, None)) is not None),
+            str(uuid.uuid4()),
         )
         key = (source, line_id)
         with self.lock:
@@ -250,6 +248,10 @@ class MoonshineEngine:
                     stream.stop()
                 except Exception:
                     pass
+                finally:
+                    close = getattr(stream, "close", None)
+                    if close is not None:
+                        close()
             self.streams.clear()
             self.listeners.clear()
 

@@ -87,6 +87,7 @@ class BrowserCaptureHello(BaseModel):
     browser: str = Field(default="Chromium", max_length=1000)
     sample_rate: int = Field(ge=8_000, le=192_000)
     channels: int = Field(default=1, ge=1, le=2)
+    inbox: bool = False
 
 
 class BrowserCaptureAck(BaseModel):

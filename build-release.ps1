@@ -18,6 +18,15 @@ Pop-Location
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed." }
 
 $Archive = Join-Path $Root "dist\DaListener-0.3.0-alpha.2-windows-x64.zip"
-if (Test-Path $Archive) { Remove-Item -LiteralPath $Archive }
-Compress-Archive -Path "dist\DaListener\*" -DestinationPath $Archive -CompressionLevel Optimal
+$Stage = Join-Path $Root "build\package-stage"
+if (Test-Path $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $Stage | Out-Null
+Copy-Item "dist\DaListener\*" -Destination $Stage -Recurse -Force
+# PyInstaller's on-disk frontend may sit under _internal; the portable app
+# looks next to DaListener.exe first, so ship that copy at the top level.
+Copy-Item "dist\DaListener\_internal\frontend" -Destination $Stage -Recurse -Force
+Copy-Item "dist\DaListener\_internal\frontend\dist\*" -Destination (Join-Path $Stage 'frontend') -Recurse -Force
+Copy-Item "dist\DaListener\_internal\licenses" -Destination $Stage -Recurse -Force
+if (Test-Path $Archive) { Remove-Item -LiteralPath $Archive -Force }
+Compress-Archive -Path (Join-Path $Stage '*') -DestinationPath $Archive -CompressionLevel Optimal
 Write-Host "Created $Archive"

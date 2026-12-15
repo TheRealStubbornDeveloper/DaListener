@@ -9,6 +9,7 @@ description = "OpenAI-powered multi-meeting transcription dashboard for Chromium
 requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.116",
+  "httpx>=0.27",
   "uvicorn>=0.35",
   "websockets>=15.0",
   "openai>=2.0",
@@ -18,6 +19,12 @@ dependencies = [
   "psutil>=6.0",
   "av>=14.0",
   "python-multipart>=0.0.20",
+  "SoundCard>=0.4.3; platform_system == 'Windows'",
+  "pycaw>=20251023; platform_system == 'Windows'",
+  "pystray>=0.19.5; platform_system == 'Windows'",
+  "Pillow>=10; platform_system == 'Windows'",
+  "webrtcvad-wheels>=2.0.14; platform_system == 'Windows'",
+  "moonshine-voice>=0.0.68; platform_system == 'Windows'",
 ]
 
 [project.optional-dependencies]
@@ -49,7 +56,7 @@ dalistener-legacy = "dalistener.app:main"
 include = ["dalistener*"]
 
 [tool.setuptools.package-data]
-dalistener = ["assets/*.ttf", "assets/*.txt"]
+dalistener = ["assets/*.ttf", "assets/*.txt", "assets/*.ico"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

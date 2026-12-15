@@ -1,6 +1,8 @@
 # DaListener
 
-### An OpenAI meeting and media copilot for independent Chromium tabs
+**Windows native preview** — [Run the Rust + Slint Zoom assistant](docs/NATIVE.md) for local streaming transcription and a separate suggested-answer window. By default, questions and recent transcript text go to `http://llm.lan:8080/v1` for answers. Choose Transcript only for offline use. The native build runs alongside the existing dashboard and uses a separate meeting database.
+
+### A Windows capture inbox for transcripts and meeting notes
 
 [![Windows](https://img.shields.io/badge/Windows-11%20%7C%2010-2f81f7?logo=windows)](https://www.microsoft.com/windows)
 [![macOS](https://img.shields.io/badge/macOS-13%2B-111827?logo=apple)](https://www.apple.com/macos/)
@@ -8,14 +10,25 @@
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab?logo=python&logoColor=white)](https://www.python.org/)
 [![Version](https://img.shields.io/badge/version-0.3.0--alpha.2-d29922)](https://github.com/TheRealStubbornDeveloper/DaListener)
 
-DaListener captures audio from tabs selected through Chromium's native sharing dialog. Every shared tab becomes an independent transcription stream with its own transcript, alerts, notes, and Q&A context. No browser extension is required.
+DaListener listens to your chosen Windows audio sources, transcribes English speech locally, and lets you review what to keep. Its browser and file tools still support independent Chromium tab streams, uploads, and optional OpenAI transcription and Q&A. No browser extension is required.
+
+## Windows Capture Inbox
+
+1. Start `DaListener.exe` (portable build) or run `setup.bat` and `run.bat` from a source checkout. The tray icon opens a resizable, maximizable dashboard using Edge app mode if available.
+2. In **Sound Sources**, choose **All apps**, **Selected apps**, **One output device**, or **Shared browser tabs**. Play audio in an app and click **Refresh apps** if it doesn't appear right away. The optional microphone is a separate source and starts off. For tab sharing, open the dashboard in the same browser as the tab you want to share; **Open in default browser** opens an authenticated dashboard there.
+3. Click **Start listening**. The first start fetches the small English Moonshine model if it isn't cached. Speech opens a capture, which finishes after 90 seconds without speech, when its source disconnects, or when you select **Finish capture**. Closing the dashboard leaves system audio listening active. Use the tray to pause or quit. **Run in tray at Windows sign-in** is optional.
+4. In **Inbox**, find captures by date, origin, or transcript search. Keep, trim, or discard them. In **Library**, rename, tag, group or pin kept captures, write notes, and generate a suggested summary, decisions, and action items. The local Qwen2.5-1.5B model writes an original, synthesized summary and selects supporting quotes; every citation jumps to its transcript line. Repeated recognition fragments are removed before analysis. Decisions and action items must contain an explicit human commitment, so narration and advice are not counted. Inference uses Vulkan on a supported GPU with at least 2 GiB free and falls back to CPU. The first generation downloads about 1.1 GB plus its runtime; subsequent generations use the cache. The model stops when the job finishes. Export in Markdown or plain text.
+
+The Capture Inbox keeps transcript text and notes in local SQLite (`captures.db`), with no raw audio files or OpenAI key required. Unreviewed captures expire after seven days by default; kept captures do not expire. Trimming hides excluded transcript lines from review, search, notes, and exports. Resetting the trim restores those lines.
+
+Per-app capture requires Windows build 20348 or later (available on Windows 11). Windows audio isolation works at the process-tree level, so use tab sharing for a single browser tab. Shared or unattributed Windows audio sessions may need the explicit mixed-output mode. Selected apps never switches to mixed system audio. On older Windows builds, **All apps** uses the default playback device as mixed audio. The listener runs up to four sources at once, including the microphone when enabled.
 
 ![DaListener dashboard](docs/screenshots/dashboard-openai-setup.png)
 
 > [!IMPORTANT]
 > Choose **Local**, **Cloud**, or **Auto** explicitly. Local mode keeps English transcription and meeting intelligence on the machine with Moonshine/faster-whisper, LFM2.5-8B-A1B, and llama.cpp. The dashboard always identifies the active provider.
 
-## Alpha 2 status
+## Previous alpha release status
 
 | Area | Status |
 |---|---|
@@ -25,7 +38,7 @@ DaListener captures audio from tabs selected through Chromium's native sharing d
 | Media sources | YouTube, Vimeo, Twitch, and unfamiliar sites require confirmation |
 | macOS 13+ | Application and universal DMG build scripts are ready; VM build/testing remains on the roadmap |
 
-Current Windows MSI SHA-256:
+Published alpha 2 Windows MSI SHA-256 (does not apply to local rebuilds):
 
 ```text
 54425acc9e6e01078cdc21be99dbf52d726bf0a7e01f1268ffcfcbb07557b09f
@@ -42,7 +55,7 @@ Current Windows MSI SHA-256:
 - Detects `Vladimir` and `Vlad` with exact local matching and highlights the relevant utterance.
 - Refreshes grounded summaries, decisions, action items, unfamiliar-technology explanations, and conservative reply suggestions after new finalized speech; OpenAI is preferred and prepared LFM is the fallback.
 - Answers questions such as “What did Arjun just say?” using the selected stream's transcript.
-- Never requests microphone access. Join as a listener on this machine and speak from another device.
+- Chromium tab sharing does not request microphone access. The Windows Capture Inbox supports an optional microphone you can enable separately.
 - Keeps the OpenAI API key in the Python bridge and operating-system keychain—not in dashboard JavaScript.
 
 ## Architecture
@@ -181,17 +194,16 @@ The alpha installer is unsigned, so Windows can show an **Unknown publisher** wa
 
 ### Run from source
 
-For a source checkout, install Python 3.11+, Node.js 20+, Chrome/Edge 116+, and configure an OpenAI API key with billing and Realtime API access:
+For a source checkout, install Python 3.11+, Node.js 20.19+ or 22.12+, and Chrome/Edge 116+. An OpenAI API key with Realtime access is needed only for cloud features:
 
 ```powershell
 git clone https://github.com/TheRealStubbornDeveloper/DaListener.git
 cd DaListener
-git switch codex/feature-rich-mvp
 .\setup.bat
 .\run.bat
 ```
 
-The dashboard opens in the default browser. Paste the OpenAI API key into the one-time setup card; DaListener stores it in Windows Credential Manager.
+The dashboard opens in an Edge app window when Edge is available, otherwise in the default browser. For cloud features, add an OpenAI API key under **Browser & files**; DaListener stores it in Windows Credential Manager.
 
 Source mode serves the same production dashboard as the packaged app. After pulling frontend changes, run `npm.cmd --prefix frontend run build` or rerun `setup.bat` before starting DaListener.
 
@@ -376,7 +388,7 @@ The bridge and managed LFM server listen only on `127.0.0.1`. Dashboard APIs req
 
 ## Current boundaries
 
-- Chromium tab audio only; no microphone, native Zoom desktop-process capture, or per-speaker diarization.
+- Windows Capture Inbox supports playback apps, an explicit output device, and an optional microphone. Browser-tab capture remains independent. The inbox does not identify individual speakers.
 - A user must approve every tab through Chromium's native sharing dialog; browsers do not permit silent capture.
 - Speaker names are preserved only when spoken or supplied in transcript text; tab audio does not expose Zoom participant metadata.
 - Email notifications need a separately configured mail provider and are not enabled in this alpha.

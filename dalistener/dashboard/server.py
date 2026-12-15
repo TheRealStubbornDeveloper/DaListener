@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import faulthandler
 import os
 import secrets
 import socket
 import sys
-import webbrowser
 import json
 import urllib.request
+import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -33,6 +34,10 @@ from .settings import OpenAISettingsStore
 from .usage import OpenAIOrganizationUsage
 from .uploads import MediaUploadService
 from .sources import classify_shared_label
+from .background_capture import BackgroundCapture
+from .capture_routes import capture_routes
+from .desktop import DesktopTray, open_dashboard
+from .inbox_notes import CaptureNotes
 
 
 class OpenAIKeyUpdate(BaseModel):
@@ -67,12 +72,16 @@ class DashboardContext:
         self.provider_mode = ProviderModeStore(data_dir / "provider-mode.json")
         self.meetings = BrowserMeetingManager(data_dir, self.hub, self.settings, provider_mode_store=self.provider_mode)
         self.uploads = MediaUploadService(data_dir, self.settings, self.meetings.local_models, self.provider_mode.load, self.hub)
+        self.capture = BackgroundCapture(data_dir, self.hub.publish)
+        self.capture_notes = CaptureNotes(data_dir, self.capture.inbox, self.capture.dirty.set)
         self.port = 0
 
 
 def _frontend_dir() -> Path:
     if getattr(sys, "frozen", False):
-        return Path(getattr(sys, "_MEIPASS")) / "frontend"
+        bundled = Path(getattr(sys, "_MEIPASS")) / "frontend" / "dist"
+        nearby = Path(sys.executable).resolve().parent / "frontend" / "dist"
+        return nearby if (nearby / "index.html").is_file() else bundled
     return Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 
@@ -84,7 +93,10 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         context.hub.bind()
+        context.capture.start()
         yield
+        await context.capture_notes.close()
+        await context.capture.close()
         await asyncio.gather(
             *(context.meetings.stop(meeting.id) for meeting in context.meetings.summaries() if meeting.status != "ended"),
             return_exceptions=True,
@@ -102,11 +114,13 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         if not secrets.compare_digest(dalistener_session or x_dalistener_token or "", context.session_token):
             raise HTTPException(status_code=401, detail="Dashboard session required")
 
+    app.include_router(capture_routes(context.capture, context.capture_notes, require_session))
+
     @app.get("/auth/exchange", include_in_schema=False)
-    async def exchange(token: str = Query(...)):
+    async def exchange(token: str = Query(...), view: str = ""):
         if not secrets.compare_digest(token, context.launch_token):
             raise HTTPException(status_code=401, detail="Invalid launch token")
-        response = RedirectResponse("/", status_code=303)
+        response = RedirectResponse("/#sources" if view == "sources" else "/", status_code=303)
         response.set_cookie(
             "dalistener_session",
             context.session_token,
@@ -139,6 +153,13 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         if server is None:
             raise HTTPException(status_code=503, detail="Application server is not ready")
         server.should_exit = True
+        return {"ok": True}
+
+    @app.post("/api/v1/application/open-browser", dependencies=[Depends(require_session)])
+    async def open_in_default_browser():
+        url = f"http://127.0.0.1:{context.port}/auth/exchange?token={context.launch_token}"
+        if not await asyncio.to_thread(webbrowser.open, url):
+            raise HTTPException(503, "Windows could not open the default browser.")
         return {"ok": True}
 
     @app.post("/api/v1/uploads/transcribe", dependencies=[Depends(require_session)])
@@ -305,13 +326,28 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             return
         await websocket.accept()
         queue = context.hub.subscribe(since)
-        try:
+
+        async def send_events():
             while True:
                 event = await queue.get()
                 await websocket.send_json(event.model_dump(mode="json"))
+
+        async def watch_disconnect():
+            while (await websocket.receive())["type"] != "websocket.disconnect":
+                pass
+
+        sender = asyncio.create_task(send_events())
+        receiver = asyncio.create_task(watch_disconnect())
+        try:
+            finished, _ = await asyncio.wait({sender, receiver}, return_when=asyncio.FIRST_COMPLETED)
+            for task in finished:
+                task.result()
         except WebSocketDisconnect:
             pass
         finally:
+            sender.cancel()
+            receiver.cancel()
+            await asyncio.gather(sender, receiver, return_exceptions=True)
             context.hub.unsubscribe(queue)
 
     @app.websocket("/api/v1/browser/audio")
@@ -323,8 +359,31 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             return
         await websocket.accept()
         meeting_id: str | None = None
+        inbox_source: str | None = None
         try:
             hello = BrowserCaptureHello.model_validate_json(await websocket.receive_text())
+            if hello.inbox:
+                origin = websocket.headers.get("origin")
+                if origin and origin not in {f"http://127.0.0.1:{context.port}", f"http://localhost:{context.port}"}:
+                    await websocket.close(code=4403)
+                    return
+                if hello.channels != 1:
+                    raise ValueError("The inbox requires mono tab audio.")
+                inbox_source = context.capture.open_browser(hello.title)
+                await websocket.send_text(BrowserCaptureAck(
+                    meeting_id=inbox_source, title=hello.title,
+                    transcription_provider="local", transcription_model="moonshine-small-streaming",
+                ).model_dump_json())
+                while True:
+                    message = await websocket.receive()
+                    if message.get("type") == "websocket.disconnect":
+                        break
+                    if message.get("bytes") is not None and not context.capture.browser_audio(
+                        inbox_source, message["bytes"], hello.sample_rate,
+                    ):
+                        await websocket.close(code=1000, reason="Listening paused or source changed")
+                        break
+                return
             source = classify_shared_label(hello.title)
             runtime = await context.meetings.start_browser_meeting(
                 hello.title, "", None, hello.browser, hello.sample_rate, source,
@@ -351,6 +410,8 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             except Exception:
                 pass
         finally:
+            if inbox_source:
+                context.capture.close_browser(inbox_source)
             if meeting_id:
                 await context.meetings.stop(meeting_id)
 
@@ -358,6 +419,23 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     assets = frontend / "assets"
     if assets.exists():
         app.mount("/assets", StaticFiles(directory=assets), name="assets")
+    icons = frontend / "icons"
+    if icons.is_dir():
+        app.mount("/icons", StaticFiles(directory=icons), name="icons")
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon():
+        path = frontend / "favicon.ico"
+        if not path.is_file():
+            raise HTTPException(status_code=404)
+        return FileResponse(path, media_type="image/x-icon")
+
+    @app.get("/site.webmanifest", include_in_schema=False)
+    async def manifest():
+        path = frontend / "site.webmanifest"
+        if not path.is_file():
+            raise HTTPException(status_code=404)
+        return FileResponse(path, media_type="application/manifest+json")
 
     @app.get("/{path:path}", include_in_schema=False)
     async def frontend_fallback(path: str):
@@ -376,6 +454,8 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
 
 def main() -> None:
     app = create_app()
+    context = app.state.context
+    tray_only = "--tray-only" in sys.argv and sys.platform == "win32"
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     # Windows permits multiple live listeners to share a port when
     # SO_REUSEADDR is enabled, which can route authenticated requests to
@@ -396,7 +476,8 @@ def main() -> None:
             if health.get("app") == "DaListener" and health.get("status") == "ready" and int(health.get("api_version", 0)) >= 2:
                 url = f"http://127.0.0.1:8765/auth/exchange?token={app.state.context.launch_token}"
                 print(f"DaListener already running: {url}", flush=True)
-                webbrowser.open(url)
+                if not tray_only:
+                    open_dashboard(url)
                 sock.close()
                 return
         except (OSError, ValueError, json.JSONDecodeError):
@@ -414,24 +495,32 @@ def main() -> None:
     runtime_path.write_text(json.dumps({"port": port, "pid": os.getpid()}), encoding="utf-8")
     url = f"http://127.0.0.1:{port}/auth/exchange?token={app.state.context.launch_token}"
     print(f"DaListener dashboard: {url}", flush=True)
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="info")
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="info", timeout_graceful_shutdown=5)
     server = uvicorn.Server(config)
     app.state.uvicorn_server = server
 
     async def serve() -> None:
-        async def open_dashboard_when_ready() -> None:
+        async def start_desktop_when_ready() -> None:
             while not server.started and not server.should_exit:
                 await asyncio.sleep(0.05)
             if server.started:
-                await asyncio.to_thread(webbrowser.open, url)
+                if getattr(sys, "frozen", False) and sys.platform == "win32":
+                    faulthandler.cancel_dump_traceback_later()
+                if not tray_only:
+                    await asyncio.to_thread(open_dashboard, url)
+                if sys.platform == "win32":
+                    tray = DesktopTray(context.capture, url, lambda: setattr(server, "should_exit", True))
+                    await tray.run()
 
-        browser_task = asyncio.create_task(open_dashboard_when_ready())
+        desktop_task = asyncio.create_task(start_desktop_when_ready())
         try:
             await server.serve(sockets=[sock])
         finally:
-            if not browser_task.done():
-                browser_task.cancel()
-            await asyncio.gather(browser_task, return_exceptions=True)
+            if not desktop_task.done():
+                desktop_task.cancel()
+            desktop_result, = await asyncio.gather(desktop_task, return_exceptions=True)
+            if isinstance(desktop_result, Exception):
+                print(f"DaListener desktop integration: {desktop_result}", file=sys.stderr)
             try:
                 current = json.loads(runtime_path.read_text(encoding="utf-8"))
                 if current.get("pid") == os.getpid():

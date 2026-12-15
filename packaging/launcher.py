@@ -14,7 +14,7 @@ log = (log_dir / "frozen-startup.log").open("a", encoding="utf-8", buffering=1)
 sys.stdout = log
 sys.stderr = log
 faulthandler.enable(log)
-faulthandler.dump_traceback_later(20, repeat=True, file=log)
+faulthandler.dump_traceback_later(20, file=log)
 log.write("DaListener frozen launcher: importing dashboard server\n")
 
 try:
@@ -27,7 +27,8 @@ except Exception:
 
 def stop_running_instance() -> bool:
     from dalistener.dashboard.auth import DashboardLaunchStore
-    data_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "DaListener" / "DaListener"
+    data_dir = Path(os.environ.get("DALISTENER_DATA_DIR") or
+                    Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "DaListener" / "DaListener")
     token = DashboardLaunchStore(data_dir / "dashboard-auth.json").token()
     cookies = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookies))

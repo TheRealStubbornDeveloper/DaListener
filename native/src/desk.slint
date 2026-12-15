@@ -1,0 +1,281 @@
+import { Button, ComboBox, LineEdit, CheckBox, TextEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
+
+component Label inherits Text {
+    color: Palette.foreground;
+    font-size: 14px;
+    vertical-alignment: center;
+    wrap: word-wrap;
+}
+
+component Kicker inherits Label {
+    color: Palette.color-scheme == ColorScheme.dark ? #66dfc3 : #007968;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+
+component Action inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { clicked(); } }
+    forward-focus: focus;
+    min-height: 37px;
+    max-height: 42px;
+    min-width: name.preferred-width + 26px;
+    border-radius: 8px;
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: #37b99d;
+    opacity: enabled ? 1 : 0.45;
+    background: primary ? (touch.has-hover ? #076957 : #087c68)
+        : active ? #259e8733 : touch.has-hover ? #8597b329 : #8597b312;
+    name := Label {
+        text: root.text;
+        wrap: no-wrap;
+        color: root.primary ? white : Palette.foreground;
+        font-weight: root.primary || root.active ? 650 : 450;
+        horizontal-alignment: center;
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { focus.focus(); root.clicked(); }
+    }
+}
+
+export component Desk inherits Window {
+    in property <bool> overlay;
+    in-out property <string> page: "Home";
+    in-out property <string> message: "Ready when you are";
+    in-out property <string> warning;
+    in-out property <string> metrics;
+    in-out property <string> hardware;
+    in-out property <string> provider;
+    in-out property <string> transcript;
+    in-out property <string> question;
+    in-out property <string> answer;
+    in-out property <string> counter;
+    in-out property <string> mode: "Server";
+    in-out property <string> style: "Conversational";
+    in-out property <string> base: "http://llm.lan:8080/v1";
+    in-out property <string> model: "";
+    in-out property <string> secret;
+    in-out property <bool> strict;
+    in-out property <bool> busy;
+    in-out property <bool> live;
+    in-out property <bool> paused;
+    in-out property <bool> zoom;
+    in-out property <bool> pinned: true;
+    in-out property <bool> compact;
+    in-out property <bool> collapsed;
+    in-out property <bool> shortcuts: true;
+    in-out property <bool> large;
+    in-out property <[string]> records;
+    in-out property <int> selected: -1;
+    in-out property <string> detail;
+    in-out property <string> note;
+    in-out property <string> search;
+    in-out property <bool> more;
+    in-out property <int> offset;
+    callback action(string);
+    title: overlay ? "DaListener  ·  Answers" : "DaListener";
+    always-on-top: overlay && pinned;
+    preferred-width: overlay ? 490px : 980px;
+    preferred-height: overlay ? 550px : 685px;
+    min-width: overlay ? 448px : 850px;
+    min-height: overlay ? (collapsed ? 72px : compact ? 240px : 480px) : 615px;
+    background: Palette.background;
+    in-out property <string> theme: "System";
+    changed theme => { Palette.color-scheme = theme == "Dark" ? ColorScheme.dark : theme == "Light" ? ColorScheme.light : ColorScheme.unknown; }
+    default-font-family: "Segoe UI";
+    default-font-size: 14px;
+    HorizontalLayout {
+        if !root.overlay: Rectangle {
+            width: 179px;
+            background: #102b32;
+            VerticalLayout {
+                padding: 16px; spacing: 9px;
+                Label { text: "DaListener"; font-weight: 700; font-size: 23px; color: white; height: 56px; horizontal-alignment: center; }
+                for tab in ["Home","Live","Meetings","Inbox","Library","Settings"]: Rectangle {
+                    height: 42px; border-radius: 8px;
+                    background: root.page == tab ? #22514f : area.has-hover ? #193e44 : transparent;
+                    accessible-role: button;
+                    accessible-label: tab;
+                    accessible-action-default => { root.action(tab); }
+                    Label { x: 16px; text: tab; color: root.page == tab ? #87ecd0 : #e4efee; font-weight: 550; }
+                    if root.page == tab: Rectangle { x: 0px; y: 10px; height: 22px; width: 3px; border-radius: 2px; background: #87ecd0; }
+                    nav := FocusScope {
+                        key-pressed(e) => { if (e.text == Key.Return || e.text == " ") { root.action(tab); return accept; } return reject; }
+                    }
+                    Rectangle { background: transparent; border-radius: 8px; border-width: nav.has-focus ? 1px : 0px; border-color: #87ecd0; }
+                    area := TouchArea { mouse-cursor: pointer; clicked => { nav.focus(); root.action(tab); } }
+                }
+                Rectangle { vertical-stretch: 1; }
+                Label { text: root.live ? (root.paused ? "●   Paused" : "●   Listening") : "●   Standby"; color: #87ecd0; font-weight: 650; }
+                Label { text: root.live ? root.provider : "Microphone off"; color: #b7cacc; font-size: 12px; }
+                Button { text: "Hide to tray"; clicked => { root.action("tray"); } }
+            }
+        }
+        VerticalLayout {
+            padding: root.overlay ? 16px : 28px;
+            spacing: 12px;
+            if !root.overlay: HorizontalLayout {
+                Label { text: root.page == "Home" ? "Meeting assistant" : root.page; font-size: 27px; font-weight: 650; }
+                Rectangle { horizontal-stretch: 1; }
+                if root.live: Action { text: "Open assistant"; clicked => { root.action("pop"); } }
+                if root.busy: Action { text: root.live ? "End meeting" : "Cancel"; clicked => { root.action("stop"); } }
+            }
+            if root.warning != "" && !root.compact && !root.collapsed: Label { text: root.warning; color: Palette.color-scheme == ColorScheme.dark ? #ffbd77 : #9a470a; }
+            if root.page == "Home" && !root.overlay: VerticalLayout {
+                spacing: 18px;
+                Rectangle {
+                    min-height: 242px;
+                    border-radius: 18px; background: #133b40;
+                    VerticalLayout {
+                        padding: 26px; spacing: 12px;
+                        Label { text: "ZOOM WORKPLACE"; color: #87ecd0; font-size: 12px; letter-spacing: 1.5px; font-weight: 700; }
+                        Label { text: root.live ? "Meeting in progress" : root.zoom ? "Zoom is open" : "Ready for your next meeting"; color: white; font-size: 25px; font-weight: 650; }
+                        Label { text: root.live ? root.provider : "Join with computer audio. Only Zoom playback will be captured."; color: #cee5e3; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Action { primary: true; text: root.live ? "Return to live" : root.busy ? "Preparing…" : "Start assistant"; enabled: !root.busy || root.live; clicked => { root.action(root.live ? "Live" : "start"); } }
+                            Button { text: "Check audio"; enabled: !root.busy; clicked => { root.action("scan"); } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                }
+                Kicker { text: "PROCESSING   /   " + root.mode; }
+                Label { text: root.mode == "Server" ? "Audio stays on this PC. Questions and recent text go to " + root.base : "Audio and transcript stay on this PC. Answer generation is off."; }
+                Label { text: "Confirm everyone agrees before starting. Meeting text is saved locally."; }
+                Label { text: root.hardware; }
+                if root.metrics != "": Label { text: root.metrics; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Action { text: "Test performance"; enabled: !root.busy; clicked => { root.action("benchmark"); } }
+                    Action { text: "AI settings"; clicked => { root.action("Settings"); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+            if root.page == "Settings" && !root.overlay: VerticalLayout {
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    for title in ["ANSWERS","REPLY STYLE"]: Kicker { text: title; horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    ComboBox { model: ["Server", "Transcript only"]; current-value <=> root.mode; enabled: !root.busy; }
+                    ComboBox { model: ["Conversational", "Shorter", "Technical", "Executive", "Interview"]; current-value <=> root.style; enabled: !root.busy; }
+                }
+                Label { text: root.mode == "Server" ? "Speech and question detection run here. The server receives text only." : "Local speech and question detection only."; }
+                CheckBox { text: "Only detect questions ending in a question mark"; checked <=> root.strict; enabled: !root.busy; }
+                if root.mode == "Server": VerticalLayout {
+                    spacing: 7px;
+                    Kicker { text: "OPENAI-COMPATIBLE PROVIDER"; }
+                    LineEdit { text <=> root.base; enabled: !root.busy; placeholder-text: "Server URL including /v1"; edited(_) => { root.secret = ""; root.model = ""; } }
+                    LineEdit { text <=> root.model; enabled: !root.busy; placeholder-text: "Model ID · leave blank to discover a single model automatically"; }
+                    if root.base == "http://llm.lan:8080/v1": Label { text: "LAN requests use unencrypted HTTP. No API key is sent."; }
+                    if root.base != "http://llm.lan:8080/v1": LineEdit { text <=> root.secret; enabled: !root.busy; input-type: password; placeholder-text: "Optional API key · leave blank to reuse a saved key"; }
+                    Action { text: "Test server with sample text"; enabled: !root.busy; clicked => { root.action("validate"); } }
+                }
+                Kicker { text: "APPEARANCE"; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    CheckBox { text: "Larger answers"; checked <=> root.large; }
+                    ComboBox { model: ["System", "Light", "Dark"]; current-value <=> root.theme; }
+                }
+                CheckBox { text: "Global shortcuts (restart to apply)"; checked <=> root.shortcuts; }
+                Label { text: "Ctrl + Alt + Space   Assistant     ·     Ctrl + Alt + A   Answer     ·     Ctrl + Alt + P   Pause"; }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 14px;
+                    Label { text: "DaListener   ·   Made with Slint   ·   slint.dev"; font-size: 12px; }
+                    Action { primary: true; text: "Save preferences"; clicked => { root.action("save"); } }
+                }
+            }
+            if root.collapsed: HorizontalLayout {
+                spacing: 6px;
+                Kicker { text: root.paused ? "PAUSED" : root.live ? "●  ZOOM" : "STANDBY"; }
+                Action { text: root.paused ? "Resume" : "Pause"; enabled: root.live; clicked => { root.action("pause"); } }
+                Action { text: "Expand"; clicked => { root.action("collapse"); } }
+                Action { text: "End"; enabled: root.busy; clicked => { root.action("stop"); } }
+            }
+            if !root.collapsed && (root.overlay || root.page == "Live"): VerticalLayout {
+                spacing: 9px;
+                if root.overlay: HorizontalLayout {
+                    spacing: 6px;
+                    Kicker { text: root.paused ? "PAUSED" : root.live ? "●  LIVE" : "STANDBY"; }
+                    Rectangle { horizontal-stretch: 1; }
+                    CheckBox { text: "Pin"; checked <=> root.pinned; }
+                    Action { text: "Collapse"; clicked => { root.action("collapse"); } }
+                    Action { text: root.compact ? "Expand" : "Compact"; clicked => { root.action("compact"); } }
+                }
+                Label { text: root.question == "" ? "Waiting for a question…" : root.question; font-size: 18px; font-weight: 650; max-height: 78px; overflow: elide; }
+                if !root.compact: Kicker { text: "SUGGESTED ANSWER"; }
+                answer-box := TextEdit { read-only: true; text: root.answer; placeholder-text: "Answer suggestions appear here."; font-size: root.large ? 21px : 16px; vertical-stretch: 2; min-height: 60px; }
+                HorizontalLayout {
+                    spacing: 5px;
+                    Button { text: "‹"; clicked => { root.action("prev"); } }
+                    Label { text: root.counter; }
+                    Button { text: "›"; clicked => { root.action("next"); } }
+                    if !root.compact: Button { text: "Shorter"; enabled: root.live; clicked => { root.action("Shorter"); } }
+                    if !root.compact: Button { text: "Retry"; enabled: root.live; clicked => { root.action("retry"); } }
+                    Button { text: "Copy"; clicked => { answer-box.select-all(); answer-box.copy(); } }
+                }
+                if !root.overlay: HorizontalLayout {
+                    spacing: 5px;
+                    for item in ["Explain","Example","Technical","Clarify","Bookmark"]: Button { text: item; enabled: root.live; clicked => { root.action(item); } }
+                }
+                if !root.compact: Kicker { text: "RECENT SPEECH"; }
+                if !root.compact: TextEdit { read-only: true; text: root.transcript; placeholder-text: "Zoom audio only"; min-height: 58px; vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Action { primary: true; text: "Answer now"; enabled: root.live; clicked => { root.action("ask"); } }
+                    Action { text: root.paused ? "Resume" : "Pause"; enabled: root.live; clicked => { root.action("pause"); } }
+                    if root.overlay: Action { text: "End"; enabled: root.busy; clicked => { root.action("stop"); } }
+                }
+            }
+            if root.page == "Meetings" || root.page == "Inbox" || root.page == "Library": VerticalLayout {
+                spacing: 9px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit { text <=> root.search; placeholder-text: "Search by title or transcript"; accepted => { root.action("search"); } }
+                    Button { text: "Search"; clicked => { root.action("search"); } }
+                    Button { text: "Previous"; enabled: root.offset > 0; clicked => { root.action("back"); } }
+                    Button { text: "Next"; enabled: root.more; clicked => { root.action("forward"); } }
+                }
+                if root.records.length == 0: Label { text: "No matching recordings."; }
+                ListView {
+                    min-height: 85px;
+                    for row[i] in root.records: Rectangle {
+                        height: 38px; border-radius: 6px;
+                        background: root.selected == i ? #229e8533 : hit.has-hover ? #8597b326 : transparent;
+                        Label { x: 8px; width: parent.width - 16px; text: row; overflow: elide; wrap: no-wrap; }
+                        hit := TouchArea { clicked => { root.selected = i; root.action("detail"); } }
+                    }
+                }
+                TextEdit { read-only: true; text: root.detail; placeholder-text: "Select a meeting to read the transcript."; min-height: 108px; }
+                TextEdit { text <=> root.note; placeholder-text: "Notes and bookmarks"; min-height: 70px; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.page == "Inbox": Action { text: "Keep in Library"; enabled: root.selected >= 0; clicked => { root.action("keep"); } }
+                    Action { text: "Save notes"; enabled: root.selected >= 0; clicked => { root.action("note"); } }
+                }
+            }
+            if !root.compact && !root.collapsed: Label { text: root.message; font-size: 13px; max-height: 44px; overflow: elide; }
+        }
+    }
+}

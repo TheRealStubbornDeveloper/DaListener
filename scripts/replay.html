@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; media-src file: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>DaListener · Meeting replay</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef3f3;color:#152f34;font:15px/1.5 'Segoe UI',system-ui,sans-serif;--ink:#102f37;--green:#007767;--border:#dce6e6;--muted:#586f73}
+button,input,select{font:inherit;color:inherit}button,select,label.pick{cursor:pointer}button,a,label.pick,select{display:inline-flex;gap:7px;align-items:center;justify-content:center;border:0;background:transparent;border-radius:8px;padding:8px 12px;font-weight:600;font-size:14px;white-space:nowrap;text-decoration:none}
+button:hover,select:hover,.pick:hover{background:#e5f1ee;color:var(--green)}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid #ee9d43;outline-offset:2px}svg{width:18px;height:18px;vertical-align:middle;flex-shrink:0}
+header{background:#102e36;color:#fff}header>div,main{width:min(1450px,95%);margin:auto}
+header>div,.row,.controls,.tabs,.actions{display:flex;align-items:center;gap:10px}
+header>div{height:64px}header strong{font-size:21px;letter-spacing:-.7px}header small{border-left:1px solid #537076;padding-left:17px;margin-left:9px;font-size:14px;color:#b9d4d5}
+.logo{background:#7ee4c9;color:#0b393a;width:32px;height:32px;border-radius:10px;display:grid;place-items:center}.logo svg{width:23px;height:23px}
+.grow{flex:1}header button{color:#e3f7f5}header button:hover,.controls button:hover{color:white;background:#ffffff1a}.solid,header .solid{background:#80e7cd;color:var(--ink)}.solid:hover,header .solid:hover{background:#a0f8e0;color:var(--ink)}
+main{padding:21px 0 36px}.heading{margin:0 0 18px;gap:16px}h1{margin:0;font-size:clamp(22px,2vw,31px);font-weight:650;letter-spacing:-1px;line-height:1.3}
+.meta{font-size:13px;color:var(--muted);margin-top:4px}.tag{background:#d7eee7;color:#096b59;border-radius:20px;display:inline-flex;align-items:center;gap:6px;padding:5px 10px;font-size:12px;font-weight:650}
+.tag:before{content:"";width:7px;height:7px;border-radius:50%;background:#12886f}.outline{background:#fff;border:1px solid #cfdddd}
+.grid{display:grid;grid-template-columns:minmax(0,1.28fr) minmax(434px,1fr);gap:19px;align-items:start}
+.player,.card,.review{border-radius:17px;overflow:hidden;background:white;border:1px solid var(--border);box-shadow:0 3px 7px #1b404506}
+.player{background:#102b32;border:0;color:white;position:relative}video{display:block;background:#0e2126;width:100%;aspect-ratio:16/9;max-height:39vh;cursor:pointer;object-fit:contain}
+.listen{background:#173b42;border-top:1px solid #396067;display:flex;gap:10px;padding:9px 16px;align-items:center;min-height:60px}
+#hearing{font-size:14px;color:white;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#stage{font-size:11px;font-weight:700;letter-spacing:.7px;color:#93ead6;min-width:44px}
+#cc[aria-pressed=true]{background:#245158;color:#acffe9}
+.wave{height:45px;margin:9px 18px 0;position:relative}canvas,.wave input{position:absolute;left:0;top:0;width:100%;height:100%;margin:0}.wave input{opacity:0;cursor:pointer}.wave:focus-within{outline:2px solid #ffbc79}
+.tick{position:absolute;top:0;bottom:0;border-radius:0;display:block;padding:0;width:3px;background:#f9b666;transform:translateX(-1px)}.tick:hover,.tick.sel{background:#ffe3a7;box-shadow:0 0 0 2px #f9b66688}
+.controls{padding:7px 13px 13px;gap:3px;font-size:13px;font-variant-numeric:tabular-nums}.controls button{padding:8px}.controls .primary{background:#81e4cb;color:#123338;border-radius:50%;width:38px;height:38px;margin-right:5px}.controls .primary:hover{background:white;color:var(--ink)}
+#time{margin-left:5px}.controls select{color:#fff;background:#ffffff12;padding:5px 6px;font-size:13px}.controls option{color:var(--ink);background:#fff}.key{font-size:12px;color:#f5c98b;margin-right:10px}.key:before{content:"";border-left:3px solid #f9b666;margin-right:7px}
+#missing{text-align:center;padding:38px 20px}#missing .pick{color:#0f322f;background:#80e7cd;margin-top:10px}
+.review{height:calc(100vh - 184px);min-height:600px;max-height:1050px;display:flex;flex-direction:column;position:sticky;top:12px}
+.tabs{gap:0;padding:0 12px;border-bottom:1px solid var(--border)}.tabs button{flex:1;padding:18px 5px 15px;color:var(--muted);border-radius:0;border-bottom:3px solid transparent}
+.tabs button.sel{color:var(--green);border-color:var(--green)}.tabs span{font-size:12px;background:#eaf1f1;border-radius:6px;padding:1px 6px}
+.search{margin:14px 16px 12px;padding:9px 13px;background:#f4f7f7;border-radius:9px;border:1px solid #e8eeee;color:var(--muted)}
+.search input{font-size:14px;border:0;outline:none;background:none;width:100%;min-width:0;color:var(--ink)}.search:focus-within{border-color:var(--green)}
+#list{overflow:auto;scrollbar-width:thin;scrollbar-color:#bedaD5 transparent;padding:0 10px 15px;overscroll-behavior:contain}
+.line{display:flex;align-items:start;border-radius:10px;border-left:3px solid transparent;border-bottom:1px solid #f1f4f4;padding:4px 1px;margin:2px 0}
+.line:hover{background:#f7fafa}.line.active{background:#e5f6f0;border-left-color:#0c9178}.jump{display:block;white-space:normal;text-align:left;font-size:15px;font-weight:400;padding:9px 10px;line-height:1.53;width:100%;overflow-wrap:anywhere}.jump:hover{color:inherit;background:none}
+.stamp{display:flex;align-items:center;gap:9px;font-size:12px;font-variant-numeric:tabular-nums;font-weight:650;color:var(--muted);margin-bottom:4px}.flag{background:#ffebcd;color:#844c0a;padding:1px 7px;border-radius:5px;font-size:11px}.name{color:#056e5f;background:#c9eee4}
+.book{padding:8px;color:#87999d}.book.on{color:#087663}.book.on svg{fill:#80e7cd}
+.review footer{border-top:1px solid var(--border);padding:8px 12px;display:flex;align-items:center;justify-content:space-between;gap:5px;font-size:12px;color:var(--muted)}
+#follow[aria-pressed=true]{color:var(--green);background:#e6f6f0}
+.card{margin-top:16px;padding:18px 21px 20px}.eyebrow{color:#007365;font-size:11.5px;letter-spacing:1.2px;font-weight:750;text-transform:uppercase}
+.card h2{font-size:20px;letter-spacing:-.4px;margin:11px 0;line-height:1.35}.card .row button{padding:5px 8px}.card .row{gap:5px}
+#answer{font-size:16px;margin:8px 0 13px;white-space:pre-line}.hint{font-size:12px;color:var(--muted)}
+.actions{gap:7px;flex-wrap:wrap}.actions button{font-size:13px;border:1px solid var(--border);padding:6px 10px}.actions button.sel{background:#e6f5f0;border-color:#a6dacc;color:#00695b}
+#revision{margin-top:13px;padding-top:12px;border-top:1px solid var(--border)}summary{cursor:pointer;color:var(--green);font-size:13px;font-weight:650}#changes{max-height:200px;overflow:auto;font-size:14px}#changes p{margin:8px 0}
+mark{background:#ffe5ac;color:inherit}.empty{padding:50px 30px;text-align:center;color:var(--muted)}dialog{color:var(--ink);border:0;max-width:min(92%,540px);border-radius:18px;box-shadow:0 14px 50px #0a232f33;padding:24px}dialog::backdrop{background:#0f303680}dialog h2{margin:0}dialog .row{justify-content:space-between}dialog p{color:#466063}dialog li{margin:7px 0}
+#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#102e36;color:white;padding:12px 18px;border-radius:12px;z-index:4}
+[hidden]{display:none!important}
+@media(max-width:940px){.grid{grid-template-columns:1fr}.review{min-height:460px;height:68vh}.heading{flex-wrap:wrap}header small,.key,.heading .tag{display:none}video{max-height:none}main{padding-top:15px}.heading{gap:8px}#list{padding:0 6px}.card{padding:15px}.tabs button{font-size:13px}}
+@media(max-width:560px){header strong{font-size:17px}header>div{gap:4px;height:56px}header button{font-size:12px;padding:8px}.heading>.grow{min-width:100%}.tabs{padding:0 2px}.tabs button{padding:13px 2px;gap:3px;font-size:11px}.tabs span{font-size:10px;padding:1px 3px}.controls{padding:8px}.controls button{padding:5px}.heading .outline{font-size:13px}.controls #time{font-size:12px}.review footer{font-size:11px}.card h2{font-size:18px}}
+</style></head><body>
+<header><div><span class="logo" data-i="wave"></span><strong>DaListener</strong><small>Meeting replay</small><div class="grow"></div><button id="about" data-i="info">Test results</button><button id="export" class="solid" data-i="download">Export</button></div></header>
+<main>
+<div class="row heading"><div class="grow"><h1 id="title">Zoom recording</h1><div class="meta" id="meta"></div></div><span class="tag">Local replay</span><button class="outline" id="pop" data-i="pop">Pop out answers</button><button class="outline" id="tour" data-i="play">Play highlights</button></div>
+<div class="grid">
+<section>
+<div class="player">
+<video id="video" playsinline preload="metadata" aria-label="Original meeting recording"></video>
+<div id="missing" hidden>Choose the original recording to enable video playback.<br><label class="pick">Choose MP4<input type="file" accept="video/mp4" id="file" hidden></label></div>
+<div class="listen" id="caption"><span id="stage">DRAFT</span><div id="hearing">Listening…</div></div>
+<div class="wave"><canvas id="wave"></canvas><input id="seek" aria-label="Seek recording" type="range" min="0" step=".01" value="0"><div id="ticks"></div></div>
+<div class="controls"><button class="primary" id="play" aria-label="Play" data-i="play"></button><button id="back" aria-label="Back 10 seconds" title="Back 10 seconds" data-i="back"></button><span id="time"></span><div class="grow"></div><span class="key">Question</span><select aria-label="Playback speed" id="rate"><option>0.75×</option><option selected>1×</option><option>1.25×</option><option>1.5×</option><option>2×</option></select><button id="cc" aria-pressed="true" aria-label="Show live recognition revisions" title="Show live recognition revisions">CC</button><button id="volume" aria-label="Mute" data-i="sound"></button><button id="full" aria-label="Fullscreen video" data-i="full"></button></div>
+</div>
+<div class="card">
+<div class="row"><span class="eyebrow grow" id="context">Detected question</span><button id="prev" data-i="left" aria-label="Previous question"></button><span class="hint" id="count"></span><button id="next" aria-label="Next question" data-i="right"></button></div>
+<h2 id="prompt"></h2><div class="hint" id="byline"></div><div id="answer"></div>
+<div class="actions" id="actions"></div>
+<details id="revision"><summary id="summary"></summary><div id="changes"></div></details>
+</div>
+</section>
+<aside class="review">
+<div class="tabs" id="tabs"></div>
+<div class="row search"><span data-i="search"></span><input type="search" id="find" placeholder="Search this conversation" aria-label="Search this conversation"></div>
+<div id="list" class="grow"></div>
+<footer><span id="results"></span><button id="follow" data-i="target" aria-pressed="true">Follow playback</button></footer>
+</aside>
+</div>
+</main>
+<dialog id="details"><div class="row"><h2>How the test ran</h2><button id="close" aria-label="Close" data-i="x"></button></div><div id="report"></div></dialog>
+<div role="status" id="toast" hidden></div>
+<script id="data" type="application/json">__REPLAY_DATA__</script>
+<script>
+
+'use strict';
+const $=id=>document.getElementById(id),D=JSON.parse($('data').textContent),lines=D.lines,V=$('video'),dur=D.duration;
+const shapes={pop:'M13 3H3v18h18V11M12 12l9-9M15 3h6v6',
+wave:'M2 10v4m5-9v14M12 2v20m5-16v12m5-8v4',play:'M6 4l14 8-14 8Z',pause:'M7 5v14M17 5v14',info:'M12 11v6m0-10v.2M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',download:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',search:'M16 16l5 5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0',back:'M3 11a9 9 0 1 1 2.6 7M3 4v7h7',sound:'M11 4 5 9H2v6h3l6 5ZM15 9q3 3 0 6m3-9q6 6 0 12',mute:'M11 4 5 9H2v6h3l6 5ZM16 9l6 6m0-6-6 6',full:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',left:'M15 5l-7 7 7 7',right:'M9 5l7 7-7 7',target:'M12 1v5m0 12v5M1 12h5m12 0h5M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M12 12h.1',book:'M6 3h12v18l-6-4-6 4Z',copy:'M9 9h12v12H9zM5 15H3V3h12v2',x:'M5 5l14 14M5 19 19 5',stop:'M5 5h14v14H5z'};
+function icon(name){let s=document.createElementNS("http://www.w3.org/2000/svg","svg");s.setAttribute('viewBox','0 0 24 24');s.setAttribute('aria-hidden','true');s.innerHTML='<path d="'+shapes[name]+'" stroke="currentColor" stroke-width="'+(name==='pause'?4:1.9)+'" stroke-linecap="round" stroke-linejoin="round" fill="'+(name==='play'?'currentColor':'none')+'"/>';return s}
+document.querySelectorAll('[data-i]').forEach(el=>el.prepend(icon(el.dataset.i)));
+const make=(tag,cls='',text='')=>{let el=document.createElement(tag);el.className=cls;el.textContent=text;return el};
+function btn(label,action,cls='',i=''){let b=make('button',cls,label);b.onclick=action;if(i)b.prepend(icon(i));return b}
+const pad=n=>String(n).padStart(2,'0'),sec=t=>pad(Math.floor(t/60))+':'+pad(Math.floor(t%60)),stamp=l=>sec(l.start/1000);
+const key='dalistener-replay-'+D.digest;
+let saved=new Set();try{saved=new Set(JSON.parse(localStorage.getItem(key)||'[]'))}catch{}
+lines.forEach((l,i)=>l.i=i);
+const Q=lines.filter(l=>l.question),mentions=lines.filter(l=>l.mention);
+const highlights=lines.filter(l=>l.answers||l.mention);
+const stops=highlights.length?highlights:Q.length?Q:lines.filter((l,i)=>i%Math.ceil(lines.length/6)===0);
+let tab=0,active=-1,card=-1,follow=true,mode='Suggested reply',tour=-1,toastTimer,manualTime=0,objectURL;
+const descriptions=['Transcript','Questions','Names','Saved'];
+const list=$('list'),query=()=>$('find').value.toLowerCase().trim(),current=()=>V.hidden?manualTime:V.currentTime;
+function notify(msg){$('toast').hidden=false;$('toast').textContent=msg;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,2200)}
+function toggleSave(i){
+ if(saved.has(i))saved.delete(i);else saved.add(i);
+ try{localStorage.setItem(key,JSON.stringify([...saved]))}catch{}
+ const scroll=list.scrollTop;render();list.scrollTop=scroll;showCard(lines[card],true);
+ notify(saved.has(i)?'Saved at '+stamp(lines[i]):'Removed from saved');
+}
+function setFollow(on){follow=on;$('follow').setAttribute('aria-pressed',String(on));if(on)scrollToActive()}
+function scrollToActive(){
+ const row=list.querySelector('.active');if(!row)return;
+ const y=row.getBoundingClientRect().top-list.getBoundingClientRect().top;
+ if(y<0||y+row.offsetHeight>list.clientHeight)list.scrollTop+=y-list.clientHeight*.28;
+}
+function flag(str,cls=''){return make('span','flag '+cls,str)}
+function render(){
+ $('tabs').replaceChildren();const sets=[lines,Q,mentions,lines.filter(l=>saved.has(l.i))];
+ descriptions.forEach((name,i)=>{const b=btn(name,()=>{tab=i;$('find').value='';render();scrollToActive()},tab===i?'sel':'');b.setAttribute('aria-pressed',String(i===tab));b.append(make('span','',sets[i].length));$('tabs').append(b)});
+ const needle=query(),matches=sets[tab].filter(l=>(tab===1?l.question:l.text).toLowerCase().includes(needle));
+ $('results').textContent=matches.length+(matches.length===1?' line':' lines')+(needle?' found':' · '+sec(Math.round(dur)));
+ list.replaceChildren();list.scrollTop=0;
+ if(!matches.length)list.append(make('div','empty',needle?'No matches. Try a different word.':tab===3?'Bookmark a line or question to revisit it here.':tab===2?'No Vlad or Vladimir mentions found.':'No questions were flagged.'));
+ for(const l of matches){
+  const row=make('div','line'+(active===l.i?' active':''));row.id='r'+l.i;
+  const jump=btn('',()=>{stopTour();go(l,!V.paused)},'jump');
+  const t=make('div','stamp',stamp(l));if(l.question)t.append(flag(l.answers?'Question':'Candidate'));if(l.mention)t.append(flag('Name mentioned','name'));jump.append(t);
+  const sentence=tab===1?l.question:l.text;let pos=0;
+  if(needle){let idx;while((idx=sentence.toLowerCase().indexOf(needle,pos))!==-1){jump.append(sentence.slice(pos,idx),make('mark','',sentence.slice(idx,idx+needle.length)));pos=idx+needle.length}}
+  jump.append(sentence.slice(pos));
+  const b=btn('',()=>toggleSave(l.i),'book'+(saved.has(l.i)?' on':''),'book');
+  b.setAttribute('aria-label',(saved.has(l.i)?'Unsave ':'Save ')+stamp(l));b.title=b.getAttribute('aria-label');row.append(jump,b);list.append(row);
+ }
+}
+let popup;
+function syncPopup(){
+ if(!popup||popup.closed)return;
+ const doc=popup.document,container=doc.getElementById('popcard');if(!container)return;
+ const cardEl=document.querySelector('.card').cloneNode(true);cardEl.querySelector('#revision').remove();
+ const controls=document.querySelectorAll('.card button');
+ cardEl.querySelectorAll('button').forEach((b,i)=>{b.onclick=()=>controls[i].click()});
+ container.replaceChildren(cardEl);
+}
+$('pop').onclick=()=>{
+ if(popup&&!popup.closed){popup.focus();return}
+ popup=window.open('','_blank','popup,width=480,height=540');
+ if(!popup){notify('Allow pop-ups to open the answer window');return}
+ const doc=popup.document;doc.title='DaListener · Answers';doc.head.append(document.querySelector('style').cloneNode(true));
+ doc.body.style.padding='0 14px 14px';
+ const top=make('div','row');top.style.marginTop='14px';top.append(make('strong','grow','DaListener · Replay'),btn('Play / pause',toggle,'outline','play'));
+ const shell=make('div');shell.id='popcard';doc.body.append(top,shell);syncPopup();
+};
+window.addEventListener('pagehide',()=>{if(popup&&!popup.closed)popup.close()});
+function showCard(l,force=false){
+ if(!l||(!force&&card===l.i))return;
+ if(card!==l.i)mode='Suggested reply';
+ card=l.i;
+ const idx=Q.indexOf(l);$('context').textContent=(l.question?(l.answers?'Detected question':'Question candidate'):l.mention?'Name mentioned':'Transcript line')+'  ·  '+stamp(l);
+ $('count').textContent=(idx>=0?(idx+1)+' / '+Q.length:Q.length+' questions');
+ $('prev').disabled=$('next').disabled=!Q.length;
+ $('prompt').textContent=l.question||l.text;
+ const answers=l.answers||{},styles=Object.keys(answers);
+ if(!styles.includes(mode))mode=styles[0]||'';
+ $('byline').textContent=l.example?'Written example · no server request':styles.length?'AI suggestion · '+l.model+' · '+(l.delays?.[mode]??'–')+'s to first output':(l.question?'Flagged by the detector · review the wording in context':l.mention?'Name matched locally · no question was detected':'Recognized on this PC · Moonshine');
+ $('answer').textContent=answers[mode]||'';
+ const tools=$('actions');tools.replaceChildren();
+ for(const style of styles)tools.append(btn(style,()=>{mode=style;showCard(l,true)},mode===style?'sel':''));
+ tools.append(btn('Replay',()=>{stopTour();go(l,true)},'','play'));
+ tools.append(btn(saved.has(l.i)?'Saved':'Save',()=>toggleSave(l.i),saved.has(l.i)?'sel':'','book'));
+ tools.append(btn('Copy',async()=>{const text=answers[mode]||l.text;try{await navigator.clipboard.writeText(text);notify('Copied')}catch{const temp=make('textarea');temp.value=text;document.body.append(temp);temp.select();notify(document.execCommand('copy')?'Copied':'Select the text to copy it');temp.remove()}},'','copy'));
+ const versions=l.drafts.filter((a,i,arr)=>!i||a[1]!==arr[i-1][1]);
+ $('summary').textContent='Speech recognition · '+versions.length+' draft'+(versions.length===1?'':'s')+' → final';
+ $('changes').replaceChildren();
+ for(const [ms,text] of [...versions,[l.at,l.text]]){
+  const p=make('p');p.append(make('strong','',sec(ms/1000)+'   '),text);$('changes').append(p)
+ }
+ syncPopup();
+ document.querySelectorAll('.tick').forEach((el,j)=>el.classList.toggle('sel',Q[j]===l));
+}
+function focusLine(l){
+ if(!l)return;
+ if(active!==l.i){$('r'+active)?.classList.remove('active');active=l.i;$('r'+active)?.classList.add('active');if(follow)scrollToActive()}
+}
+function selectTime(t){
+ const l=lines.findLast(r=>r.start<=t*1000+10)||lines[0];
+ focusLine(l);
+ showCard(l);
+}
+function go(l,playing){
+ const start=l.start/1000;manualTime=start;
+ if(!V.hidden&&V.readyState)V.currentTime=start;
+ focusLine(l);showCard(l);scrollToActive();progress(start);if(playing)play();
+}
+function play(){if(V.hidden){notify('Choose the MP4 to play the recording');return}V.play().catch(()=>{stopTour();notify('Press Play to begin')})}
+function toggle(){if(V.paused)play();else V.pause()}
+const revisions=lines.flatMap(l=>[...l.drafts.map(([at,text])=>({at,text,stage:'DRAFT'})),{at:l.at,text:l.text,stage:'FINAL'}]).sort((a,b)=>a.at-b.at);
+$('cc').onclick=()=>{$('caption').hidden=!$('caption').hidden;$('cc').setAttribute('aria-pressed',String(!$('caption').hidden))};
+function progress(t){
+ const r=revisions.findLast(item=>item.at<=t*1000);
+ if(V.paused&&lines[active]&&Math.abs(lines[active].start-t*1000)<20){$('stage').textContent='REPLAY';$('hearing').textContent='Press play to watch the drafts turn into a final transcript.'}
+ else if(r&&t*1000-r.at<4000){$('stage').textContent=r.stage;$('hearing').textContent=r.text}
+ else{$('stage').textContent='AUDIO';$('hearing').textContent=V.paused?'Play to see speech recognition in progress.':'Listening…'}
+ $('seek').value=t;$('time').textContent=sec(t)+' / '+sec(Math.round(dur));draw(t)}
+function move(t){stopTour();manualTime=Math.max(0,Math.min(dur,t));if(!V.hidden&&V.readyState)V.currentTime=manualTime;selectTime(manualTime);progress(manualTime)}
+function cycle(dir){if(!Q.length)return;stopTour();const dest=dir>0?Q.find(l=>l.i>card)||Q[0]:Q.findLast(l=>l.i<card)||Q.at(-1);go(dest,!V.paused)}
+function stopTour(){tour=-1;$('tour').replaceChildren(icon('play'),'Play highlights')}
+function highlight(n){
+ if(n>=stops.length){V.pause();stopTour();notify('Highlights complete');return}
+ tour=n;$('tour').replaceChildren(icon('stop'),'Stop highlights · '+(n+1)+' / '+stops.length);
+ setFollow(true);go(stops[n],true)
+}
+const canvas=$('wave'),ctx=canvas.getContext('2d');
+let bars=[];
+function resize(){
+ const w=canvas.clientWidth,h=canvas.clientHeight,scale=window.devicePixelRatio||1;canvas.width=w*scale;canvas.height=h*scale;ctx.setTransform(scale,0,0,scale,0,0);
+ const n=Math.max(1,Math.floor(w/4)),d=D.levels.length/n;bars=[];
+ for(let i=0;i<n;i++)bars.push(Math.max(0,...D.levels.slice(Math.floor(i*d),Math.ceil((i+1)*d))));
+ const max=Math.max(.00001,...bars);bars=bars.map(v=>Math.max(3,Math.sqrt(v/max)*(h-4)));draw(current())
+}
+function draw(t){
+ const w=canvas.clientWidth,h=canvas.clientHeight,x=w*t/dur;
+ ctx.clearRect(0,0,w,h);
+ bars.forEach((a,i)=>{ctx.fillStyle=i*4<x?'#83e6ca':'#54777e';ctx.fillRect(i*4,(h-a)/2,2.5,a)});
+ ctx.fillStyle='white';ctx.fillRect(x,0,2,h)
+}
+$('title').textContent=D.title;
+$('meta').textContent=D.file+'   ·   '+sec(Math.round(dur))+'   ·   '+lines.length+' lines   ·   '+Q.length+' question candidates';
+$('seek').max=dur;$('seek').oninput=e=>move(+e.target.value);
+for(const l of Q){const b=btn('',()=>{stopTour();go(l,!V.paused)},'tick');b.title=stamp(l)+' · '+l.question;b.setAttribute('aria-label',b.title);b.style.left=l.start/(10*dur)+'%';$('ticks').append(b)}
+new ResizeObserver(resize).observe(canvas);
+V.ontimeupdate=()=>{
+ const t=V.currentTime;progress(t);
+ if(V.paused)return;
+ if(tour>=0&&t>Math.max(stops[tour].end/1000+4,stops[tour].start/1000+7)){highlight(tour+1);return}
+ const line=lines.findLast(l=>l.start<=1000*t+10);
+ if(line&&line.i!==active){focusLine(line);if(tour<0&&line.question)showCard(line)}
+};
+V.onplaying=()=>{progress(V.currentTime);$('play').replaceChildren(icon('pause'));$('play').setAttribute('aria-label','Pause')};
+V.onpause=()=>{$('play').replaceChildren(icon('play'));$('play').setAttribute('aria-label','Play')};
+V.onended=()=>{if(tour>=0)highlight(tour+1)};
+$('play').onclick=V.onclick=toggle;$('prev').onclick=()=>cycle(-1);$('next').onclick=()=>cycle(1);
+$('back').onclick=()=>move(current()-10);$('rate').onchange=e=>V.playbackRate=parseFloat(e.target.value);
+$('volume').onclick=()=>{V.muted=!V.muted;$('volume').replaceChildren(icon(V.muted?'mute':'sound'));$('volume').setAttribute('aria-label',V.muted?'Unmute':'Mute')};
+$('full').onclick=()=>{if(!V.hidden){V.controls=true;V.requestFullscreen().catch(()=>V.controls=false)}};
+document.onfullscreenchange=()=>{if(!document.fullscreenElement)V.controls=false};
+$('tour').onclick=()=>{if(tour>=0){V.pause();stopTour()}else{tab=0;$('find').value='';render();highlight(0)}};
+$('find').oninput=()=>{setFollow(false);render()};
+$('follow').onclick=()=>setFollow(!follow);list.onwheel=()=>setFollow(false);list.ontouchstart=()=>setFollow(false);
+$('about').onclick=()=>{V.pause();$('details').showModal()};$('close').onclick=()=>$('details').close();
+const report=$('report');report.append(make('p','','The native DaListener worker processed the full recording as 30 ms audio frames. This demo replays those results. Playback makes no network requests.'));
+const ul=make('ul');for(const item of [
+ sec(Math.round(dur))+' of audio · '+D.elapsed+' seconds to process · '+(dur/D.elapsed).toFixed(2)+'× playback speed',
+ D.peakMiB+' MiB peak sampled process memory',
+ lines.length+' finalized lines · '+lines.reduce((n,l)=>n+l.drafts.length,0)+' draft updates',
+ Q.length+' question candidates · '+mentions.length+' lines matching Vlad or Vladimir',
+ Q.filter(q=>q.example).length+' questions with written examples · '+Q.filter(q=>q.answers&&!q.example).length+' with server replies'
+])ul.append(make('li','',item));report.append(ul);
+if(D.elapsed>dur)report.append(make('p','','This run was '+(D.elapsed-dur).toFixed(1)+' seconds slower than playback. Replaying the recorded drafts here follows the media clock, not the original processing delay.'));
+report.append(make('p','','Select a timestamp or amber marker to seek. CC replays the original drafts at the audio positions where they appeared. Expand Speech recognition to compare drafts with the final text. Name matches do not prove who was addressed. Captions and AI replies may be wrong.'));
+report.append(make('p','','Space plays or pauses. Left and right arrows move between questions. Saved lines stay in this browser. Export creates a Markdown file containing the transcript and saved answers.'));
+document.onkeydown=e=>{if($('details').open||e.altKey||e.ctrlKey||e.metaKey||e.target.closest('input,select,button,summary'))return;if(e.code==='Space'){e.preventDefault();toggle()}else if(e.key==='ArrowRight')cycle(1);else if(e.key==='ArrowLeft')cycle(-1)};
+$('export').onclick=()=>{
+ const out=['# '+D.title,D.file,'## Saved lines',...lines.filter(l=>saved.has(l.i)).map(l=>stamp(l)+' '+l.text),'## Question candidates and replies'];
+ Q.forEach(l=>{out.push('### '+stamp(l)+' '+l.question);for(const [k,v] of Object.entries(l.answers||{}))out.push(k+' ('+(l.example?'written example':l.model)+') — '+v)});
+ out.push('## Machine transcript',...lines.map(l=>stamp(l)+' '+l.text));
+ const a=make('a');a.href=URL.createObjectURL(new Blob([out.join('\n\n')],{type:'text/markdown;charset=utf-8'}));a.download='DaListener-replay.md';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+};
+V.onloadedmetadata=()=>{V.hidden=false;$('missing').hidden=true;V.currentTime=manualTime;V.playbackRate=parseFloat($('rate').value)};
+V.onerror=()=>{V.hidden=true;$('missing').hidden=false;stopTour()};
+$('file').onchange=e=>{const f=e.target.files[0];if(!f)return;if(f.name!==D.file||f.size!==D.size){notify('Choose '+D.file);return}if(objectURL)URL.revokeObjectURL(objectURL);objectURL=URL.createObjectURL(f);V.src=objectURL};
+render();const first=Q.findLast(l=>l.answers)||Q.at(-1)||lines[0];manualTime=first.start/1000;focusLine(first);showCard(first);progress(manualTime);V.src=D.src;
+</script>
+</body></html>

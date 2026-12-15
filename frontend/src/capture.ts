@@ -76,7 +76,7 @@ function stopHandle(handle: CaptureHandle, closeSocket = true) {
   void handle.context.close();
 }
 
-export async function startBrowserCapture(browserAudioToken: string): Promise<{meetingId: string; title: string}> {
+export async function startBrowserCapture(browserAudioToken: string, inbox = false): Promise<{meetingId: string; title: string}> {
   const options = {
     audio: true,
     video: {width: {max: 16}, height: {max: 16}, frameRate: {max: 1}},
@@ -99,13 +99,13 @@ export async function startBrowserCapture(browserAudioToken: string): Promise<{m
     throw error;
   }
   if (!recognizedMeeting(title) && !window.confirm(
-    `“${title}” is not recognized as a typical meeting. Capture its audio anyway? OpenAI charges may apply.`,
+    `“${title}” is not recognized as a typical meeting. Capture its audio anyway?${inbox ? "" : " OpenAI charges may apply."}`,
   )) {
     stream.getTracks().forEach(track => track.stop());
     throw new Error("Capture cancelled");
   }
 
-  const context = new AudioContext();
+  const context = new AudioContext(inbox ? {sampleRate: 48000} : undefined);
   await context.resume();
   const source = context.createMediaStreamSource(stream);
   const processor = await createPcmProcessor(context);
@@ -121,7 +121,7 @@ export async function startBrowserCapture(browserAudioToken: string): Promise<{m
   const meetingId = await new Promise<string>((resolve, reject) => {
     const timeout = window.setTimeout(() => reject(new Error("DaListener did not acknowledge the shared tab within 25 seconds")), 25_000);
     socket.onopen = () => socket.send(JSON.stringify({
-      type: "start", title, browser: navigator.userAgent, sample_rate: context.sampleRate, channels: 1,
+      type: "start", title, browser: navigator.userAgent, sample_rate: context.sampleRate, channels: 1, inbox,
     }));
     socket.onmessage = event => {
       const response = JSON.parse(String(event.data));
@@ -136,7 +136,8 @@ export async function startBrowserCapture(browserAudioToken: string): Promise<{m
     };
     socket.onerror = () => { window.clearTimeout(timeout); reject(new Error("Could not connect the shared tab to DaListener")); };
     socket.onclose = event => {
-      if (!captures.size && event.code !== 1000) reject(new Error(event.reason || "The local audio bridge closed"));
+      window.clearTimeout(timeout);
+      reject(new Error(event.reason || "The local audio bridge closed"));
     };
   }).catch(error => {
     stopHandle({stream, context, source, processor, sink, socket});
@@ -150,6 +151,7 @@ export async function startBrowserCapture(browserAudioToken: string): Promise<{m
     if (!current) return;
     captures.delete(meetingId);
     stopHandle(current, false);
+    window.dispatchEvent(new CustomEvent("dalistener:capture-ended", {detail: meetingId}));
     if (event.code !== 1000) {
       window.dispatchEvent(new CustomEvent("dalistener:capture-error", {
         detail: event.reason || `The local audio bridge closed (${event.code})`,
@@ -166,6 +168,7 @@ export async function startBrowserCapture(browserAudioToken: string): Promise<{m
     if (!current) return;
     captures.delete(meetingId);
     stopHandle(current);
+    window.dispatchEvent(new CustomEvent("dalistener:capture-ended", {detail: meetingId}));
   };
   stream.getTracks().forEach(track => track.addEventListener("ended", ended, {once: true}));
   return {meetingId, title};
@@ -176,5 +179,6 @@ export function stopBrowserCapture(meetingId: string): boolean {
   if (!handle) return false;
   captures.delete(meetingId);
   stopHandle(handle);
+  window.dispatchEvent(new CustomEvent("dalistener:capture-ended", {detail: meetingId}));
   return true;
 }

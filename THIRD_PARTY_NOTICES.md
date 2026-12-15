@@ -1,5 +1,9 @@
 # Third-party notices for DaListener local mode
 
+## Native Windows assistant
+
+The Rust desktop uses [Slint](https://slint.dev), version 1.19.1. See the accompanying Slint royalty-free license. Local speech uses Moonshine Voice. The native assistant uses a configurable Chat Completions endpoint for text answers. The desktop package does not bundle LFM or a browser.
+
 The full offline Windows package redistributes these components. The package builder places the complete upstream license texts beside this notice in its `licenses` directory.
 
 ## LFM2.5-8B-A1B-GGUF
@@ -18,3 +22,5 @@ The full offline Windows package redistributes these components. The package bui
 ## Other Python and JavaScript dependencies
 
 DaListener's packaged application includes additional open-source runtime dependencies. Their package metadata and license files remain in the packaged distribution where supplied by their respective projects.
+
+Inbox notes download the unmodified [Qwen2.5-1.5B-Instruct GGUF](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF) (Apache License 2.0) and the official [llama.cpp release runtime](https://github.com/ggml-org/llama.cpp/releases) (MIT) on demand.

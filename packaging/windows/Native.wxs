@@ -1,0 +1,25 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="DaListener Native" Manufacturer="TheRealStubbornDeveloper"
+           Version="0.1.1" UpgradeCode="D232517F-95D8-451E-B242-C8EE9B2E7AC5"
+           Scope="perMachine" Language="1033" InstallerVersion="500">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of DaListener Native is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="DaListener Native" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="NATIVEMENU" Name="DaListener Native" />
+    </StandardDirectory>
+    <Component Id="NativeShortcut" Directory="NATIVEMENU" Guid="2DD26CB9-27A2-44F1-8806-706A94E080D1">
+      <Shortcut Id="OpenNative" Name="DaListener Native" Target="[INSTALLFOLDER]DaListener.exe"
+                WorkingDirectory="INSTALLFOLDER" Description="Open the native Zoom meeting assistant" />
+      <RemoveFolder Id="RemoveNativeMenu" On="uninstall" />
+      <RegistryValue Root="HKLM" Key="Software\TheRealStubbornDeveloper\DaListenerNative"
+                     Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+    <Feature Id="MainFeature" Title="DaListener Native" Level="1">
+      <Files Include="!(bindpath.Payload)\**" Directory="INSTALLFOLDER" />
+      <ComponentRef Id="NativeShortcut" />
+    </Feature>
+  </Package>
+</Wix>
