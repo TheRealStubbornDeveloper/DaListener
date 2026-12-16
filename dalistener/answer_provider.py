@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-DEFAULT_BASE = "http://llm.lan:8080/v1"
+DEFAULT_BASE = "http://127.0.0.1:8083/v1"
 
 
 class AnswerBackend(Protocol):
@@ -27,7 +27,7 @@ def provider(base: str) -> tuple[str, str]:
             or any(c.isspace() for c in base)
             or not (base == DEFAULT_BASE or parsed.scheme == "https" or
                     parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1", "localhost"})):
-        raise ConfigurationError("Use HTTPS, the configured LAN address or a loopback URL.")
+        raise ConfigurationError("Use HTTPS or a loopback URL.")
     return base, "DaListener/Assistant/" + hashlib.sha256(base.encode()).hexdigest()
 
 
@@ -42,7 +42,7 @@ class ChatCompletions:
         base, _ = provider(base)
         model = model.strip()
         if base == DEFAULT_BASE and key:
-            raise ConfigurationError("Leave the key blank for the HTTP LAN server. Use HTTPS for credentials.")
+            raise ConfigurationError("Leave the key blank for the HTTP server. Use HTTPS for credentials.")
         if not model:
             headers = {"Authorization": f"Bearer {key}"} if key else {}
             response = httpx.get(base + "/models", headers=headers, timeout=5,
@@ -90,7 +90,7 @@ class ChatCompletions:
 
 
 def connect(options):
-    """Resolve credentials only for the selected server. The LAN default is keyless."""
+    """Resolve credentials only for the selected server. The local default is keyless."""
     base, service = provider(options.get("base", DEFAULT_BASE))
     key = options.get("key", "").strip()
     if not key and base != DEFAULT_BASE:

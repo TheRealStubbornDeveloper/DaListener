@@ -53,6 +53,30 @@ def _seconds(value):
         return 0.0
 
 
+def chunk_lines(lines):
+    """Group consecutive finalized lines into CHUNK_LINES-sized text chunks."""
+    return [" ".join(lines[index:index + CHUNK_LINES]).strip()
+            for index in range(0, len(lines), CHUNK_LINES)]
+
+
+def build_idf(documents):
+    """IDF weights plus the unseen-term weight over an iterable of term sets."""
+    frequency = Counter()
+    for terms in documents:
+        frequency.update(terms)
+    total = len(documents)
+    return ({term: math.log((1 + total) / (1 + count)) + 1
+             for term, count in frequency.items()}, math.log(1 + total) + 1)
+
+
+def coverage(terms, chunk_terms, idf, unseen):
+    """IDF-weighted term coverage of terms inside chunk_terms, in [0, 1]."""
+    weight = sum(idf.get(term, unseen) for term in terms)
+    if not weight:
+        return 0.0
+    return sum(idf.get(term, unseen) for term in terms if term in chunk_terms) / weight
+
+
 class TranscriptLibrary:
     """Answers "did an earlier meeting already cover this?" with a score in [0, 1]."""
 
@@ -77,24 +101,14 @@ class TranscriptLibrary:
                              if line["final"]]
                     name = item.get("title") or item.get("source_name") or "Earlier meeting"
                     started = _seconds(item.get("started"))
-                    for index in range(0, len(lines), CHUNK_LINES):
-                        text = " ".join(lines[index:index + CHUNK_LINES]).strip()
+                    for text in chunk_lines(lines):
                         terms = set(_words(text))
                         if len(terms) >= 4:
                             chunks.append((name, started, text, terms))
                 if not page["more"]:
                     break
                 offset += 60
-        documents = [terms for _, _, _, terms in chunks]
-        frequency = Counter()
-        for terms in documents:
-            frequency.update(terms)
-        total = len(documents)
-        self._idf = {
-            term: math.log((1 + total) / (1 + count)) + 1
-            for term, count in frequency.items()
-        }
-        self._unseen = math.log(1 + total) + 1
+        self._idf, self._unseen = build_idf([terms for _, _, _, terms in chunks])
         self._chunks = chunks
 
     def search(self, text, limit=3):
@@ -107,11 +121,9 @@ class TranscriptLibrary:
         terms = sorted(set(_words(text)))
         if not terms or not self._chunks:
             return []
-        weight = sum(self._idf.get(term, self._unseen) for term in terms)
         found = []
         for name, started, chunk_text, chunk_terms in self._chunks:
-            score = sum(self._idf.get(term, self._unseen) for term in terms
-                        if term in chunk_terms) / weight
+            score = coverage(terms, chunk_terms, self._idf, self._unseen)
             if score > 0:
                 found.append(Snippet(round(score, 4), name, started, chunk_text))
         found.sort(key=lambda snippet: (-snippet.score, -snippet.started))

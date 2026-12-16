@@ -3,9 +3,10 @@ mod windows;
 mod worker;
 
 use serde_json::{json, Value};
-use slint::{ComponentHandle, ModelRc, SharedString};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
-    cell::RefCell, collections::VecDeque, path::PathBuf, sync::mpsc::Sender, time::Duration,
+    cell::RefCell, collections::VecDeque, path::PathBuf, rc::Rc, sync::mpsc::Sender,
+    time::Duration,
 };
 
 slint::slint! { #[edition = "1.19"] export {Desk} from "src/desk.slint"; }
@@ -49,12 +50,68 @@ fn source_index(sources: &[Value], wanted: &Value) -> i32 {
         .position(|item| same_source(item, wanted))
         .unwrap_or(0) as i32
 }
-fn answer_byline(confidence: &str, source: &str, score: f64) -> String {
-    match confidence {
-        "abstain" => "Not enough context".into(),
-        "library" => format!("Library match {score:.2} · {source}"),
-        _ => "From this meeting".into(),
+fn elapsed(ms: u64) -> String {
+    format!("{:02}:{:02}", ms / 60000, ms / 1000 % 60)
+}
+fn timestamped(v: &Value) -> String {
+    format!("{}  {}", elapsed(v["start_ms"].as_u64().unwrap_or_default()), text(&v["text"]))
+}
+
+fn manual_question(typed: &str) -> Result<String, &'static str> {
+    if typed.chars().count() > 1200 {
+        return Err("Question exceeds 1200 characters.");
     }
+    Ok(typed.trim().to_string())
+}
+fn threshold_index(value: &Value) -> i32 {
+    value.as_f64().map(|n| n * 20.)
+        .filter(|n| (0.0..=20.0).contains(n) && n.fract() == 0.)
+        .unwrap_or(12.) as i32
+}
+#[derive(Clone, Default)]
+struct Card {
+    generation: u64,
+    start_ms: u64,
+    question: SharedString,
+    answer: SharedString,
+    ask: SharedString,
+    follow_up: SharedString,
+    basis: SharedString,
+    source: SharedString,
+    gap: SharedString,
+    confidence: Option<f64>,
+}
+impl Card {
+    fn tentative(&self, threshold: f64) -> bool {
+        self.confidence.is_some_and(|score| (score * 100.).round() < (threshold * 100.).round())
+    }
+    fn warning(&self, threshold: f64) -> &str {
+        if self.tentative(threshold) { self.gap.as_str() } else { "" }
+    }
+    fn rendered(&self) -> String {
+        if self.follow_up.is_empty() {
+            self.answer.to_string()
+        } else {
+            format!("{}\nAsk next: {}", self.answer, self.follow_up)
+        }
+    }
+}
+fn answer_byline(card: &Card, threshold: f64) -> String {
+    if card.question.is_empty() {
+        return String::new();
+    }
+    let mut line = elapsed(card.start_ms);
+    if let Some(score) = card.confidence {
+        let flag = if card.tentative(threshold) { " · Tentative" } else { "" };
+        line.push_str(&format!(" · Support {score:.2}{flag} · {}", card.basis));
+        if !card.source.is_empty() {
+            line.push_str(" · ");
+            line.push_str(card.source.as_str());
+        }
+    } else if !card.answer.is_empty() {
+        line.push_str(" · Checking evidence");
+    }
+    line
 }
 fn display_items(items: &[Value], wanted: &Value) -> Vec<Value> {
     if items.iter().any(|item| same_source(item, wanted)) {
@@ -70,14 +127,13 @@ fn display_items(items: &[Value], wanted: &Value) -> Vec<Value> {
 
 #[derive(Default)]
 struct Cards {
-    replies: VecDeque<(String, String, String, String)>,
+    replies: VecDeque<Card>,
     index: usize,
 }
 impl Cards {
-    fn push(&mut self, q: String) {
+    fn push(&mut self, card: Card) {
         let follow = self.index + 1 >= self.replies.len();
-        self.replies
-            .push_back((q, String::new(), String::new(), String::new()));
+        self.replies.push_back(card);
         if self.replies.len() > 80 {
             self.replies.pop_front();
             self.index = self.index.saturating_sub(1);
@@ -86,7 +142,18 @@ impl Cards {
             self.index = self.replies.len() - 1;
         }
     }
-    fn current(&self) -> (String, String, String, String) {
+    fn answer(&mut self, v: &Value) {
+        if let Some(card) = self.replies.back_mut().filter(|c| Some(c.generation) == v["generation"].as_u64()) {
+            card.answer = text(&v["text"]);
+            card.ask = text(&v["ask"]);
+            card.follow_up = text(&v["follow_up"]);
+            card.confidence = v["confidence"].as_f64();
+            card.source = text(&v["source"]);
+            card.basis = text(&v["basis"]);
+            card.gap = text(&v["gap"]);
+        }
+    }
+    fn current(&self) -> Card {
         self.replies.get(self.index).cloned().unwrap_or_default()
     }
 }
@@ -100,7 +167,8 @@ struct App {
     source: Value,
     revision: u64,
     cards: Cards,
-    lines: VecDeque<String>,
+    lines: Rc<VecModel<SharedString>>,
+    has_draft: bool,
     tray: bool,
     quitting: bool,
 }
@@ -111,6 +179,7 @@ impl App {
         json!({"mode":w.get_mode().as_str(),"model":w.get_model().as_str(),"base":w.get_base().as_str(),
           "style":w.get_style().as_str(),"strict":w.get_strict(),"names":w.get_names().as_str(),
           "theme":w.get_theme().as_str(),"large":w.get_large(),"pinned":self.pop.get_pinned(),"shortcuts":w.get_shortcuts(),
+          "confidence_threshold":w.get_threshold_index() as f64 / 20.,
           "source":self.source.clone()})
     }
     fn remember_overlay(&self) {
@@ -163,13 +232,19 @@ impl App {
             w.set_shortcuts(v["shortcuts"] != false);
             match v["mode"].as_str() {
                 Some("Server" | "Hybrid") => {
-                    w.set_base(text(&v["base"]));
+                    let base = if v["base"] == "http://llm.lan:8080/v1" {
+                        "http://127.0.0.1:8083/v1"
+                    } else {
+                        v["base"].as_str().unwrap_or_default()
+                    };
+                    w.set_base(base.into());
                     w.set_model(text(&v["model"]));
                 }
                 Some("Local" | "Transcript only") => w.set_mode("Transcript only".into()),
                 _ => {} // Old Automatic and Cloud settings use the new LAN defaults.
             }
             w.set_style(text(&v["style"]));
+            w.set_threshold_index(threshold_index(&v["confidence_threshold"]));
             w.set_theme(text(&v["theme"]));
             w.set_large(v["large"] == true);
             w.set_strict(v["strict"] == true);
@@ -195,7 +270,7 @@ impl App {
                     .set_position(slint::PhysicalPosition::new(x, y));
                 self.pop.window().set_size(slint::PhysicalSize::new(
                     width.clamp(448, 3000) as u32,
-                    height.clamp(260, 2500) as u32,
+                    height.clamp(if compact != 0 { 275 } else { 480 }, 2500) as u32,
                 ));
             }
         }
@@ -213,14 +288,16 @@ impl App {
             w.get_message()
         });
         p.set_warning(w.get_warning());
-        p.set_transcript(w.get_transcript());
         p.set_topic(w.get_topic());
-        let (q, a, ask, byline) = self.cards.current();
+        let card = self.cards.current();
+        let threshold = w.get_threshold_index() as f64 / 20.;
+        let byline = SharedString::from(answer_byline(&card, threshold).as_str());
         for win in [w, p] {
-            win.set_question(q.as_str().into());
-            win.set_answer(a.as_str().into());
-            win.set_understanding(ask.as_str().into());
-            win.set_byline(byline.as_str().into());
+            win.set_question(card.question.clone());
+            win.set_answer(card.rendered().into());
+            win.set_understanding(card.ask.clone());
+            win.set_byline(byline.clone());
+            win.set_gap(card.warning(threshold).into());
             win.set_counter(if self.cards.replies.is_empty() {
                 SharedString::default()
             } else {
@@ -252,8 +329,13 @@ impl App {
                     };
                     req["id"] = json!(id);
                     req["keep"] = json!(action == "keep");
+                    if action == "detail" {
+                        w.set_detail_project("".into());
+                        w.set_detail_ready(false);
+                    }
                     if action == "note" {
                         req["note"] = json!(w.get_note().as_str());
+                        req["project"] = json!(w.get_detail_project().as_str());
                     }
                 } else {
                     let offset = match action {
@@ -266,6 +348,8 @@ impl App {
                     w.set_selected(-1);
                     w.set_detail("".into());
                     w.set_note("".into());
+                    w.set_detail_project("".into());
+                    w.set_detail_ready(false);
                     self.records.clear();
                     w.set_records(ModelRc::default());
                 }
@@ -314,9 +398,18 @@ impl App {
                     w.set_secret("".into());
                 }
                 if action == "start" {
+                    opts["project"] = json!(w.get_project().as_str());
                     self.cards = Cards::default();
                     self.lines.clear();
-                    w.set_transcript("".into());
+                    self.has_draft = false;
+                    w.set_follow_speech(true);
+                    self.pop.set_follow_speech(true);
+                    w.set_context("".into());
+                    w.set_summary("".into());
+                    w.set_through("".into());
+                    w.set_topics("".into());
+                    w.set_topic("".into());
+                    w.set_provider("".into());
                 }
 
                 w.set_busy(true);
@@ -389,16 +482,29 @@ impl App {
             "Bookmark" if w.get_live() && !w.get_answer().is_empty() => self.send(
                 json!({"cmd":"bookmark","text":format!("{}\n{}",w.get_question(),w.get_answer())}),
             ),
-            "ask" | "Shorter" | "retry" | "Technical" | "Explain" | "Example" | "Clarify"
-                if w.get_live() =>
+            "ask" | "infer" | "Shorter" | "retry" | "Technical" | "Explain" | "Example" | "Clarify"
+                if w.get_live() && w.get_mode() != "Transcript only" =>
             {
-                let q = if action == "ask" {
-                    SharedString::default()
-                } else {
-                    w.get_question()
+                let mut oversized = false;
+                let text = match action {
+                    "ask" => match manual_question(w.get_question_input().as_str()) {
+                        Ok(typed) => {
+                            w.set_question_input("".into());
+                            typed
+                        }
+                        Err(warning) => {
+                            oversized = true;
+                            w.set_warning(warning.into());
+                            String::new()
+                        }
+                    },
+                    "infer" => String::new(),
+                    _ => w.get_question().to_string(),
                 };
-                self.cards.index = self.cards.replies.len().saturating_sub(1);
-                self.send(json!({"cmd":"ask","style":if action=="retry"||action=="ask"{""}else{action},"text":q.as_str()}));
+                if !oversized {
+                    self.cards.index = self.cards.replies.len().saturating_sub(1);
+                    self.send(json!({"cmd":"ask","style":if action=="retry"||action=="ask"{""}else{action},"text":text}));
+                }
             }
             _ => {}
         }
@@ -421,8 +527,17 @@ impl App {
             "detail" => {
                 w.set_detail(s);
                 w.set_note(text(&v["note"]));
+                w.set_detail_project(text(&v["project"]));
+                w.set_detail_ready(true);
             }
-            "topic" => w.set_topic(s),
+            "context" => w.set_context(s),
+            "overview" => {
+                w.set_summary(s);
+                w.set_through(elapsed(v["start_ms"].as_u64().unwrap_or_default()).into());
+                let topics = v["topics"].as_array().map(Vec::as_slice).unwrap_or_default();
+                w.set_topic(topics.last().map(|t| text(&t["text"])).unwrap_or_default());
+                w.set_topics(topics.iter().map(timestamped).collect::<Vec<_>>().join("\n").into());
+            }
             "sources" => {
                 let items = display_items(
                     &v["items"].as_array().cloned().unwrap_or_default(),
@@ -460,32 +575,33 @@ impl App {
                 }
             }
             "line" => {
-                if v["final"] == true {
-                    self.lines.push_front(s.to_string());
-                    self.lines.truncate(8);
-                    w.set_transcript(self.lines.make_contiguous().join("\n").into());
+                let row = timestamped(&v);
+                if v["final"] == true && self.has_draft {
+                    let count = self.lines.row_count();
+                    if count > 0 {
+                        self.lines.set_row_data(count - 1, row.into());
+                    }
                 } else {
-                    w.set_transcript(
-                        format!("{s}\n{}", self.lines.make_contiguous().join("\n")).into(),
-                    );
+                    self.lines.push(row.into());
+                }
+                self.has_draft = v["final"] != true;
+                for win in [&self.main, &self.pop] {
+                    win.set_scroll_rev(win.get_scroll_rev() + 1);
                 }
             }
             "question" => {
-                self.cards.push(s.to_string());
+                let Some(generation) = v["generation"].as_u64() else { return };
+                self.cards.push(Card {
+                    generation,
+                    start_ms: v["start_ms"].as_u64().unwrap_or_default(),
+                    question: s,
+                    ..Card::default()
+                });
                 if self.pop.get_collapsed() {
                     self.action("collapse");
                 }
             }
-            "answer" => {
-                let confidence = v["confidence"].as_str().unwrap_or("meeting");
-                let source = v["source"].as_str().unwrap_or("");
-                let score = v["score"].as_f64().unwrap_or(0.0);
-                if let Some(card) = self.cards.replies.back_mut() {
-                    card.1 = s.to_string();
-                    card.2 = v["ask"].as_str().unwrap_or("").to_string();
-                    card.3 = answer_byline(confidence, source, score);
-                }
-            }
+            "answer" => self.cards.answer(&v),
             "done" => {
                 self.control = None;
                 w.set_busy(false);
@@ -514,6 +630,9 @@ fn main() -> Result<(), slint::PlatformError> {
     let w = Desk::new()?;
     let pop = Desk::new()?;
     pop.set_overlay(true);
+    let lines = Rc::new(VecModel::from(Vec::<SharedString>::new()));
+    w.set_transcript(ModelRc::from(lines.clone()));
+    pop.set_transcript(ModelRc::from(lines.clone()));
     w.set_hardware(windows::hardware().into());
     w.set_zoom(windows::zoom_open());
     for win in [&w, &pop] {
@@ -532,7 +651,8 @@ fn main() -> Result<(), slint::PlatformError> {
         source: json!({"kind": "auto"}),
         revision: 0,
         cards: Cards::default(),
-        lines: VecDeque::new(),
+        lines,
+        has_draft: false,
         tray: true,
         quitting: false,
     };
@@ -603,8 +723,8 @@ fn main() -> Result<(), slint::PlatformError> {
                             app.main.set_mode("Server".into());
                         }
                         if page == "Live" {
-                            app.event(json!({"kind":"question","text":"How should we handle a traffic spike?"}));
-                            app.event(json!({"kind":"answer","text":"Start by measuring where requests slow down. Cache frequent reads and queue background work so users can still get a response."}));
+                            app.event(json!({"kind":"question","generation":1,"text":"How should we handle a traffic spike?"}));
+                            app.event(json!({"kind":"answer","generation":1,"confidence":0.0,"basis":"General suggestion","text":"Start by measuring where requests slow down. Cache frequent reads and queue background work so users can still get a response."}));
                         }
                     })
                 });
@@ -655,12 +775,36 @@ mod tests {
     }
     #[test]
     fn byline_formats_confidence() {
-        assert_eq!(answer_byline("abstain", "", 0.0), "Not enough context");
-        assert_eq!(
-            answer_byline("library", "Q3 planning", 0.94),
-            "Library match 0.94 · Q3 planning"
-        );
-        assert_eq!(answer_byline("meeting", "", 0.0), "From this meeting");
+        let mut card = Card {
+            start_ms: 65000,
+            question: "When?".into(),
+            answer: "Friday.".into(),
+            basis: "Library".into(),
+            source: "Q3 planning".into(),
+            gap: "Confirm date.".into(),
+            ..Card::default()
+        };
+        assert_eq!(answer_byline(&card, 0.6), "01:05 · Checking evidence");
+        card.confidence = Some(0.59);
+        assert_eq!(answer_byline(&card, 0.6),
+            "01:05 · Support 0.59 · Tentative · Library · Q3 planning");
+        assert_eq!(card.warning(0.6), "Confirm date.");
+        assert_eq!(card.warning(0.55), "");
+        for score in [0.60, 1.00] {
+            card.confidence = Some(score);
+            assert_eq!(answer_byline(&card, 0.6),
+                format!("01:05 · Support {score:.2} · Library · Q3 planning"));
+        }
+        assert_eq!(elapsed(3601000), "60:01");
+    }
+    #[test]
+    fn threshold_preferences() {
+        for bad in [json!(null), json!("0.8"), json!(0.63), json!(-1), json!(1.05)] {
+            assert_eq!(threshold_index(&bad), 12);
+        }
+        for i in 0..=20 {
+            assert_eq!(threshold_index(&json!(i as f64 / 20.)), i);
+        }
     }
     #[test]
     fn missing_source_stays_in_the_picker() {
@@ -676,12 +820,71 @@ mod tests {
     fn bounded_navigation() {
         let mut cards = Cards::default();
         for n in 0..90 {
-            cards.push(n.to_string());
+            cards.push(Card { generation: n, ..Card::default() });
         }
         assert_eq!(cards.replies.len(), 80);
-        assert_eq!(cards.current().0, "89");
+        assert_eq!(cards.current().generation, 89);
+        cards.answer(&json!({"generation":89,"text":"Original"}));
         cards.index = 5;
-        cards.push("later".into());
-        assert_eq!(cards.current().0, "15");
+        cards.push(Card { generation: 90, ..Card::default() });
+        cards.answer(&json!({"generation":90,"text":"Current"}));
+        cards.answer(&json!({"generation":89,"text":"Stale","confidence":1.0}));
+        assert_eq!(cards.current().generation, 15);
+        cards.index = 78;
+        assert_eq!(cards.current().answer, "Original");
+        cards.index = 79;
+        assert_eq!(cards.current().answer, "Current");
+        assert_eq!(cards.current().confidence, None);
+    }
+    #[test]
+    fn follow_up_survives_checked_answer() {
+        let mut cards = Cards::default();
+        cards.push(Card { generation: 1, ..Card::default() });
+        cards.answer(&json!({"generation":1,"text":"Friday.","follow_up":"Which tests?"}));
+        cards.answer(&json!({"generation":1,"text":"Friday.","follow_up":"Which tests?","confidence":1.0}));
+        let card = cards.current();
+        assert_eq!(card.answer.as_str(), "Friday.");
+        assert_eq!(card.follow_up.as_str(), "Which tests?");
+        assert_eq!(card.rendered(), "Friday.\nAsk next: Which tests?");
+        cards.index = 0;
+        assert_eq!(cards.current().rendered(), "Friday.\nAsk next: Which tests?");
+    }
+    #[test]
+    fn scroll_model_keeps_history_and_commits_drafts() {
+        let model = Rc::new(VecModel::from(Vec::<SharedString>::new()));
+        let mut has_draft = false;
+        let mut line = |start_ms: u64, text: &str, final_: bool| {
+            let row = timestamped(&json!({"start_ms": start_ms, "text": text}));
+            if final_ && has_draft {
+                let count = model.row_count();
+                if count > 0 {
+                    model.set_row_data(count - 1, row.into());
+                }
+            } else {
+                model.push(row.into());
+            }
+            has_draft = !final_;
+        };
+        for n in 0..100 {
+            line(n * 1000, &format!("line {n}"), true);
+        }
+        assert_eq!(model.row_count(), 100);
+        assert_eq!(&*model.row_data(0).unwrap(), "00:00  line 0");
+        line(100000, "drafting", false);
+        assert_eq!(model.row_count(), 101);
+        assert_eq!(&*model.row_data(100).unwrap(), "01:40  drafting");
+        line(100000, "revised", true);
+        assert_eq!(model.row_count(), 101);
+        assert_eq!(&*model.row_data(100).unwrap(), "01:40  revised");
+        assert!(!has_draft);
+        model.clear();
+        assert_eq!(model.row_count(), 0);
+    }
+    #[test]
+    fn manual_question_trims_and_caps() {
+        assert_eq!(manual_question("  Ship?  "), Ok("Ship?".to_string()));
+        assert_eq!(manual_question(&"q".repeat(1200)).unwrap().len(), 1200);
+        assert_eq!(manual_question(&"q".repeat(1201)), Err("Question exceeds 1200 characters."));
     }
 }
+

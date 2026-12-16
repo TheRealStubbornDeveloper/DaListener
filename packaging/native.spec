@@ -3,11 +3,13 @@ from PyInstaller.utils.hooks import collect_all
 
 root = Path(SPECPATH).parent
 datas, binaries, hidden = [], [], []
-for package in ["moonshine_voice", "pycaw", "keyring"]:
+for package in ["moonshine_voice", "pycaw", "keyring", "lancedb", "pyarrow", "onnxruntime", "tokenizers"]:
     data, libs, modules = collect_all(package)
     datas.extend(data)
     binaries.extend(libs)
     hidden.extend(modules)
+datas.append((str(root / "build" / "rag"), "rag"))
+datas.append((str(root / "THIRD_PARTY_NOTICES.md"), "."))
 analysis = Analysis([str(root / "packaging/native_worker.py")], pathex=[str(root)],
                     datas=datas, binaries=binaries, hiddenimports=hidden,
                     excludes=["PySide6", "nvidia", "faster_whisper", "fastapi", "uvicorn", "torch"])

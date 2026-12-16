@@ -1,7 +1,7 @@
-param([switch]$WorkerOnly, [switch]$ShellOnly)
+param([switch]$WorkerOnly, [switch]$ShellOnly, [string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-$Out = Join-Path $PSScriptRoot 'dist\DaListenerNative'
+$Out = if ($OutputDirectory) { $OutputDirectory } else { Join-Path $PSScriptRoot 'dist\DaListenerNative' }
 New-Item -ItemType Directory -Path $Out -Force | Out-Null
 if (-not $WorkerOnly) {
     cargo build --locked --release --manifest-path native/Cargo.toml
@@ -9,6 +9,8 @@ if (-not $WorkerOnly) {
     Copy-Item -LiteralPath native\target\release\dalistener-native.exe -Destination "$Out\DaListener.exe" -Force
 }
 if (-not $ShellOnly) {
+    & .\.venv\Scripts\python.exe scripts\prepare-rag.py
+    if ($LASTEXITCODE) { throw 'RAG bundle preparation failed.' }
     .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --distpath $Out --workpath build\native-py packaging\native.spec
     if ($LASTEXITCODE) { throw 'Native worker build failed.' }
 }

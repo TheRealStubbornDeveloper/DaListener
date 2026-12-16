@@ -14,6 +14,38 @@ component Kicker inherits Label {
     letter-spacing: 1px;
 }
 
+component SpeechLog inherits Rectangle {
+    in-out property <bool> follow: true;
+    in property <int> pin: 0;
+    in property <[string]> speech;
+
+    function scroll-to-bottom() {
+        if (root.follow) {
+            log.content-y = min(0px, log.visible-height - log.content-height);
+        }
+    }
+
+    changed pin => { root.scroll-to-bottom(); }
+    changed height => { root.scroll-to-bottom(); }
+
+    log := ListView {
+        scrolled => {
+            root.follow = log.content-y - log.visible-height + log.content-height <= 2px;
+        }
+        for row in root.speech: Text {
+            text: row;
+            wrap: word-wrap;
+        }
+    }
+    Text {
+        text: "Zoom audio only";
+        color: #7d9491;
+        padding: 4px;
+        visible: root.speech.length == 0;
+    }
+}
+
+
 component Action inherits Rectangle {
     in property <string> text;
     in property <bool> primary;
@@ -63,13 +95,14 @@ export component Desk inherits Window {
     in-out property <string> metrics;
     in-out property <string> hardware;
     in-out property <string> provider;
-    in-out property <string> transcript;
+    in-out property <[string]> transcript;
+    in-out property <string> question-input;
     in-out property <string> question;
     in-out property <string> answer;
     in-out property <string> counter;
     in-out property <string> mode: "Server";
     in-out property <string> style: "Conversational";
-    in-out property <string> base: "http://llm.lan:8080/v1";
+    in-out property <string> base: "http://127.0.0.1:8083/v1";
     in-out property <string> model: "";
     in-out property <string> secret;
     in-out property <bool> strict;
@@ -86,13 +119,24 @@ export component Desk inherits Window {
     in-out property <bool> collapsed;
     in-out property <bool> shortcuts: true;
     in-out property <bool> large;
+    in-out property <bool> follow-speech: true;
+    in-out property <int> scroll-rev: 0;
     in-out property <[string]> records;
     in-out property <int> selected: -1;
     in-out property <string> detail;
     in-out property <string> note;
+    in-out property <string> detail-project;
+    in-out property <bool> detail-ready: false;
+    in-out property <string> project;
     in-out property <string> topic;
     in-out property <string> understanding;
     in-out property <string> byline;
+    in-out property <string> gap;
+    in-out property <string> context;
+    in-out property <string> summary;
+    in-out property <string> through;
+    in-out property <string> topics;
+    in-out property <int> threshold-index: 12;
     in-out property <string> search;
     in-out property <bool> more;
     in-out property <int> offset;
@@ -102,7 +146,7 @@ export component Desk inherits Window {
     preferred-width: overlay ? 490px : 980px;
     preferred-height: overlay ? 550px : 685px;
     min-width: overlay ? 448px : 850px;
-    min-height: overlay ? (collapsed ? 72px : compact ? 240px : 480px) : 615px;
+    min-height: overlay ? (collapsed ? 72px : compact ? 275px : 480px) : 615px;
     background: Palette.background;
     in-out property <string> theme: "System";
     changed theme => { Palette.color-scheme = theme == "Dark" ? ColorScheme.dark : theme == "Light" ? ColorScheme.light : ColorScheme.unknown; }
@@ -136,12 +180,13 @@ export component Desk inherits Window {
             }
         }
         VerticalLayout {
-            padding: root.overlay ? 16px : 28px;
-            spacing: 12px;
+            padding: root.compact && !root.collapsed ? 7px : root.overlay ? 16px : root.page == "Live" || root.page == "Settings" ? 18px : 28px;
+            spacing: root.page == "Live" || root.page == "Settings" ? 6px : 12px;
             if !root.overlay: HorizontalLayout {
                 Label { text: root.page == "Home" ? "Meeting assistant" : root.page; font-size: 27px; font-weight: 650; }
                 Rectangle { horizontal-stretch: 1; }
                 if root.topic != "": Label { text: "Topic  ·  " + root.topic; color: Palette.color-scheme == ColorScheme.dark ? #87ecd0 : #007365; font-size: 14px; vertical-alignment: center; }
+                if root.live && !root.follow-speech: Action { text: "Jump to live"; clicked => { root.follow-speech = true; root.scroll-rev += 1; } }
                 if root.live: Action { text: "Open assistant"; clicked => { root.action("pop"); } }
                 if root.busy: Action { text: root.live ? "End meeting" : "Cancel"; clicked => { root.action("stop"); } }
             }
@@ -174,8 +219,9 @@ export component Desk inherits Window {
                         }
                     }
                 }
+                LineEdit { text <=> root.project; enabled: !root.busy; placeholder-text: "Project (optional)"; }
                 Kicker { text: "PROCESSING   /   " + root.mode; }
-                Label { text: root.mode == "Server" ? "Audio stays on this PC. Questions and recent text go to " + root.base : "Audio and transcript stay on this PC. Answer generation is off."; }
+                Label { text: root.mode == "Server" ? "Audio stays on this PC. Questions, recent text and relevant meeting excerpts, including other projects, go to " + root.base : "Audio and transcript stay on this PC. Answer generation is off."; }
                 Label { text: "Confirm everyone agrees before starting. Meeting text is saved locally."; }
                 Label { text: root.hardware; }
                 if root.metrics != "": Label { text: root.metrics; }
@@ -188,7 +234,7 @@ export component Desk inherits Window {
                 Rectangle { vertical-stretch: 1; }
             }
             if root.page == "Settings" && !root.overlay: VerticalLayout {
-                spacing: 10px;
+                spacing: 6px;
                 HorizontalLayout {
                     spacing: 8px;
                     for title in ["ANSWERS","REPLY STYLE"]: Kicker { text: title; horizontal-stretch: 1; }
@@ -198,6 +244,17 @@ export component Desk inherits Window {
                     ComboBox { model: ["Server", "Transcript only"]; current-value <=> root.mode; enabled: !root.busy; }
                     ComboBox { model: ["Conversational", "Shorter", "Technical", "Executive", "Interview"]; current-value <=> root.style; enabled: !root.busy; }
                 }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Label { text: "Tentative below"; }
+                    ComboBox {
+                        model: ["0.00","0.05","0.10","0.15","0.20","0.25","0.30","0.35","0.40","0.45","0.50",
+                                "0.55","0.60","0.65","0.70","0.75","0.80","0.85","0.90","0.95","1.00"];
+                        current-index <=> root.threshold-index;
+                        selected(_) => { root.action("threshold"); }
+                    }
+                    Label { text: "Evidence support, not probability"; horizontal-stretch: 1; }
+                }
                 Label { text: root.mode == "Server" ? "Speech and question detection run here. The server receives text only." : "Local speech and question detection only."; }
                 CheckBox { text: "Only detect questions ending in a question mark"; checked <=> root.strict; enabled: !root.busy; }
                 LineEdit { text <=> root.names; enabled: !root.busy; placeholder-text: "Your name(s) for question detection, comma separated"; }
@@ -206,8 +263,8 @@ export component Desk inherits Window {
                     Kicker { text: "OPENAI-COMPATIBLE PROVIDER"; }
                     LineEdit { text <=> root.base; enabled: !root.busy; placeholder-text: "Server URL including /v1"; edited(_) => { root.secret = ""; root.model = ""; } }
                     LineEdit { text <=> root.model; enabled: !root.busy; placeholder-text: "Model ID · leave blank to discover a single model automatically"; }
-                    if root.base == "http://llm.lan:8080/v1": Label { text: "LAN requests use unencrypted HTTP. No API key is sent."; }
-                    if root.base != "http://llm.lan:8080/v1": LineEdit { text <=> root.secret; enabled: !root.busy; input-type: password; placeholder-text: "Optional API key · leave blank to reuse a saved key"; }
+                    if root.base == "http://127.0.0.1:8083/v1": Label { text: "Local model server requests stay on this PC. No API key is sent."; }
+                    if root.base != "http://127.0.0.1:8083/v1": LineEdit { text <=> root.secret; enabled: !root.busy; input-type: password; placeholder-text: "Optional API key · leave blank to reuse a saved key"; }
                     Action { text: "Test server with sample text"; enabled: !root.busy; clicked => { root.action("validate"); } }
                 }
                 Kicker { text: "APPEARANCE"; }
@@ -233,21 +290,23 @@ export component Desk inherits Window {
                 Action { text: "End"; enabled: root.busy; clicked => { root.action("stop"); } }
             }
             if !root.collapsed && (root.overlay || root.page == "Live"): VerticalLayout {
-                spacing: 9px;
+                spacing: root.compact ? 2px : root.overlay ? 5px : 4px;
                 if root.overlay: HorizontalLayout {
                     spacing: 6px;
                     Kicker { text: root.paused ? "PAUSED" : root.live ? "●  LIVE" : "STANDBY"; }
+                    if root.live && !root.follow-speech: Action { text: "Jump to live"; clicked => { root.follow-speech = true; root.scroll-rev += 1; } }
                     Rectangle { horizontal-stretch: 1; }
                     CheckBox { text: "Pin"; checked <=> root.pinned; }
                     Action { text: "Collapse"; clicked => { root.action("collapse"); } }
                     Action { text: root.compact ? "Expand" : "Compact"; clicked => { root.action("compact"); } }
                 }
-                if root.overlay && root.topic != "": Label { text: "Topic  ·  " + root.topic; color: #87ecd0; font-size: 12px; }
-                Label { text: root.question == "" ? "Waiting for a question…" : root.question; font-size: 18px; font-weight: 650; max-height: 78px; overflow: elide; }
-                if root.understanding != "": Label { text: "Understood as: " + root.understanding; color: #87ecd0; font-size: 13px; overflow: elide; }
-                if root.byline != "": Label { text: root.byline; color: #b7cacc; font-size: 12px; }
-                if !root.compact: Kicker { text: "SUGGESTED ANSWER"; }
-                answer-box := TextEdit { read-only: true; text: root.answer; placeholder-text: "Answer suggestions appear here."; font-size: root.large ? 21px : 16px; vertical-stretch: 2; min-height: 60px; }
+                if root.overlay && root.topic != "": Kicker { text: "Topic  ·  " + root.topic; wrap: no-wrap; overflow: elide; }
+                Label { text: root.question == "" ? "Waiting for a question…" : root.question; font-size: root.compact ? 14px : 18px; font-weight: 650; max-height: root.compact ? 19px : 48px; overflow: elide; }
+                if !root.compact && root.understanding != "": Label { text: "Understood as: " + root.understanding; font-size: 13px; wrap: no-wrap; overflow: elide; }
+                if root.byline != "": Label { text: root.byline; font-size: 12px; font-weight: 600; max-height: 34px; overflow: elide; }
+                if root.gap != "": Label { text: root.gap; font-size: 12px; color: Palette.color-scheme == ColorScheme.dark ? #ffbd77 : #9a470a; }
+                if !root.compact: Kicker { text: "WHAT TO SAY"; }
+                answer-box := TextEdit { read-only: true; text: root.answer; placeholder-text: "Answer suggestions appear here."; font-size: root.large ? 21px : 16px; vertical-stretch: 2; min-height: root.compact ? 48px : 60px; }
                 HorizontalLayout {
                     spacing: 5px;
                     Button { text: "‹"; clicked => { root.action("prev"); } }
@@ -261,13 +320,40 @@ export component Desk inherits Window {
                     spacing: 5px;
                     for item in ["Explain","Example","Technical","Clarify","Bookmark"]: Button { text: item; enabled: root.live; clicked => { root.action(item); } }
                 }
-                if !root.compact: Kicker { text: "RECENT SPEECH"; }
-                if !root.compact: TextEdit { read-only: true; text: root.transcript; placeholder-text: "Zoom audio only"; min-height: 58px; vertical-stretch: 1; }
+                if root.overlay && !root.compact: Kicker { text: "RECENT SPEECH"; }
+                if root.overlay && !root.compact: SpeechLog { speech: root.transcript; pin: root.scroll-rev; follow <=> root.follow-speech; min-height: 48px; vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 6px;
-                    Action { primary: true; text: "Answer now"; enabled: root.live; clicked => { root.action("ask"); } }
+                    if !root.overlay: LineEdit {
+                        text <=> root.question-input;
+                        placeholder-text: "Type a question or leave blank to infer";
+                        enabled: root.live && root.mode != "Transcript only";
+                        accepted => { root.action("ask"); }
+                    }
+                    if !root.overlay: Action { primary: true; text: "What next?"; enabled: root.live && root.mode != "Transcript only"; clicked => { root.action("ask"); } }
+                    if root.overlay: Action { primary: true; text: "What next?"; enabled: root.live; clicked => { root.action("infer"); } }
                     Action { text: root.paused ? "Resume" : "Pause"; enabled: root.live; clicked => { root.action("pause"); } }
                     if root.overlay: Action { text: "End"; enabled: root.busy; clicked => { root.action("stop"); } }
+                }
+                if !root.overlay: HorizontalLayout {
+                    spacing: 14px;
+                    vertical-stretch: 6;
+                    VerticalLayout {
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        Kicker { text: "RECENT SPEECH"; }
+                        SpeechLog { speech: root.transcript; pin: root.scroll-rev; follow <=> root.follow-speech; min-height: 48px; vertical-stretch: 1; }
+                        Kicker { text: "CURRENT CONTEXT"; }
+                        TextEdit { read-only: true; text: root.context; min-height: 48px; }
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        Kicker { text: "RUNNING SUMMARY" + (root.through == "" ? "" : "   /   through " + root.through); }
+                        TextEdit { read-only: true; text: root.summary; min-height: 48px; }
+                        Kicker { text: "TOPIC TIMELINE"; }
+                        TextEdit { read-only: true; text: root.topics; min-height: 48px; }
+                    }
                 }
             }
             if root.page == "Meetings" || root.page == "Inbox" || root.page == "Library": VerticalLayout {
@@ -291,13 +377,18 @@ export component Desk inherits Window {
                 }
                 TextEdit { read-only: true; text: root.detail; placeholder-text: "Select a meeting to read the transcript."; min-height: 108px; }
                 TextEdit { text <=> root.note; placeholder-text: "Notes and bookmarks"; min-height: 70px; }
+                if root.page == "Meetings": LineEdit {
+                    text <=> root.detail-project;
+                    placeholder-text: "Project (optional)";
+                    enabled: root.detail-ready;
+                }
                 HorizontalLayout {
                     spacing: 8px;
                     if root.page == "Inbox": Action { text: "Keep in Library"; enabled: root.selected >= 0; clicked => { root.action("keep"); } }
-                    Action { text: "Save notes"; enabled: root.selected >= 0; clicked => { root.action("note"); } }
+                    Action { text: root.page == "Meetings" ? "Save notes & project" : "Save notes"; enabled: root.selected >= 0 && root.detail-ready; clicked => { root.action("note"); } }
                 }
             }
-            if !root.compact && !root.collapsed: Label { text: root.message; font-size: 13px; max-height: 44px; overflow: elide; }
+            if !root.compact && !root.collapsed && (root.overlay || !root.live || root.message != root.provider): Label { text: root.message; font-size: 13px; max-height: 44px; overflow: elide; }
         }
     }
 }

@@ -19,6 +19,10 @@ The full offline Windows package redistributes these components. The package bui
 - License: MIT
 - Source and license: https://github.com/ggml-org/llama.cpp
 
+## Offline retrieval bundle
+
+The native worker bundles the [all-MiniLM-L6-v2](https://huggingface.co/Xenova/all-MiniLM-L6-v2) ONNX embedding model with its tokenizer (Apache License 2.0) for local meeting retrieval. The retrieval stack adds LanceDB and PyArrow (Apache 2.0), ONNX Runtime (MIT) and Tokenizers (Apache 2.0); their package licenses and metadata ship with the bundle.
+
 ## Other Python and JavaScript dependencies
 
 DaListener's packaged application includes additional open-source runtime dependencies. Their package metadata and license files remain in the packaged distribution where supplied by their respective projects.

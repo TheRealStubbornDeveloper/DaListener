@@ -1,6 +1,6 @@
 # DaListener
 
-**Windows native preview** — [Run the Rust + Slint Zoom assistant](docs/NATIVE.md) for local streaming transcription and a separate suggested-answer window. By default, questions and recent transcript text go to `http://llm.lan:8080/v1` for answers. Choose Transcript only for offline use. The native build runs alongside the existing dashboard and uses a separate meeting database.
+**Windows native preview** — [Run the Rust + Slint Zoom assistant](docs/NATIVE.md) for local streaming transcription and a separate suggested-answer window. By default, questions and recent transcript text go to `http://127.0.0.1:8083/v1` for answers. Choose Transcript only for offline use. The native build runs alongside the existing dashboard and uses a separate meeting database.
 
 ### A Windows capture inbox for transcripts and meeting notes
 

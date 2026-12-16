@@ -1,7 +1,15 @@
 from types import SimpleNamespace
 
 from dalistener.dashboard.capture_inbox import CaptureInbox
-from dalistener.library import MIN_SCORE, TranscriptLibrary
+from dalistener.library import CHUNK_LINES, MIN_SCORE, TranscriptLibrary, chunk_lines
+
+
+def test_chunk_lines_groups_consecutive_finals():
+    lines = [f"line {index}" for index in range(7)]
+    chunks = chunk_lines(lines)
+    assert chunks[0] == "line 0 line 1 line 2"
+    assert chunks[-1] == "line 6"
+    assert len(chunks) == 3 and CHUNK_LINES == 3
 
 
 def _capture(store, cid, started, lines, title=""):

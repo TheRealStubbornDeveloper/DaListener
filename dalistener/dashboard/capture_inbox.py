@@ -96,6 +96,12 @@ class CaptureInbox:
                 (capture_id, source_id, source_name, started),
             )
 
+    def save_overview(self, capture_id: str, summary: str, topics: list[dict], through_ms: int) -> None:
+        generated = json.dumps({"topics": topics, "through_ms": through_ms}, ensure_ascii=False)
+        with self.connect() as db:
+            db.execute("UPDATE captures SET summary=?, generated=? WHERE id=? AND ended IS NULL",
+                       (summary, generated, capture_id))
+
     def finish(self, capture_id: str, ended: float) -> None:
         with self.connect() as db:
             db.execute("UPDATE captures SET ended = MAX(started, ?) WHERE id = ? AND ended IS NULL", (ended, capture_id))

@@ -5,6 +5,7 @@ import json
 import os
 import queue
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -17,10 +18,10 @@ import psutil
 from platformdirs import user_data_path
 
 from .answer_provider import ConfigurationError, connect, remember_key
-from .assistant import FILLERS, Chat, benchmark, question
+from .assistant import FILLERS, Chat, benchmark, question, question_parts
 from .dashboard import windows_audio
-from .dashboard.capture_inbox import CaptureInbox
-from .library import TranscriptLibrary
+from .dashboard.capture_inbox import CaptureInbox, timestamp
+from .rag import MeetingRetriever
 
 OUT = sys.stdout
 LOCK = threading.Lock()
@@ -34,6 +35,9 @@ def emit(kind, text="", **data):
     with LOCK:
         print(json.dumps(dict(kind=kind, text=text, **data)), file=OUT, flush=True)
 
+def _norm(text):
+    return re.sub(r"\W+", "", text.casefold())
+
 
 def history(root, request):
     from .dashboard.capture_inbox import CaptureInbox
@@ -41,16 +45,31 @@ def history(root, request):
     store = CaptureInbox(root / ("assistant.db" if page == "Meetings" else "captures.db"))
     if request.get("id"):
         key = request["id"]
+        changes = {}
         if request.get("keep") and page == "Inbox":
-            store.update(key, {"kept": True})
+            changes["kept"] = True
         if "note" in request:
-            store.update(key, {"note": request["note"][:20000]})
+            changes["note"] = request["note"][:20000]
+        if page == "Meetings" and "project" in request:
+            changes["collection"] = " ".join(str(request["project"] or "").split())
+        if changes:
+            store.update(key, changes)
         item = store.detail(key)
-        emit("detail", "\n\n".join(row["text"] for row in item["lines"]), note=item["note"], page=page)
+        metadata = item["generated"] or {}
+        if page == "Meetings" and "through_ms" in metadata:
+            def timed(rows):
+                return "\n".join(f'{timestamp(row["start_ms"])}  {row["text"]}' for row in rows)
+
+            text = (f'Summary through {timestamp(metadata["through_ms"])}\n{item["summary"]}'
+                    f'\n\nTopics\n{timed(metadata["topics"])}\n\nTranscript\n{timed(item["lines"])}')
+        else:
+            text = "\n\n".join(row["text"] for row in item["lines"])
+        emit("detail", text, note=item["note"], page=page, project=item.get("collection") or "")
         return
     rows = store.list(page == "Library", request.get("query", ""), "", "", None, None, request.get("offset", 0))
     emit("list", page=page, more=rows["more"], items=[
-        [row["id"], datetime.fromisoformat(row["started"]).astimezone().strftime("%b %d   %H:%M")
+        [row["id"], (f'[{row["collection"]}] ' if row.get("collection") else "")
+         + datetime.fromisoformat(row["started"]).astimezone().strftime("%b %d   %H:%M")
          + "     " + (row["title"] or row["source_name"]) + "     " + (row["preview"] or "")[:80]]
         for row in rows["items"]])
 
@@ -71,57 +90,88 @@ class Replies:
         self.latest = ""
         self.library = None
         self.lines = deque(maxlen=40)
+        self.start_ms = 0
         self.pending = queue.Queue(1)
+        self.check_queue = queue.Queue(1)
         self.generation = 0
         self.last = ("", 0)
         self.lock = threading.RLock()
         self.topic_queue = queue.Queue(1)
         self.topic_lines = deque(maxlen=12)
-        self.last_topic = 0.0
+        self.last_topic = None
+        self.publication = threading.Lock()
+        self.summary = ""
+        self.timeline = []
+        self.first_line = ""
+        self.dirty = deque()
+        self.dirty_size = 0
+        self.final_count = 0
+        self.save_overview = None
         self.names = tuple(dict.fromkeys(
             name.strip()[:40] for name in str(options.get("names") or "Vlad,Vladimir").split(",")
             if name.strip()
         ))[:8]
 
-    def accept(self, text):
+    def accept(self, text, start_ms=0):
         with self.lock:
+            self.start_ms = start_ms
             self.lines.append(text)
-            self.note_topic([text])
+            line = f"{timestamp(start_ms)}  {text}"
+            self.first_line = self.first_line or line[:240]
+            self.topic_lines.append(line)
+            self.final_count += 1
+            self.dirty.append((self.final_count, start_ms, line[:4000]))
+            self.dirty_size += len(self.dirty[-1][2]) + 1
+            while self.dirty_size > 4001:
+                self.dirty_size -= len(self.dirty.popleft()[2]) + 1
+            context = list(self.topic_lines)[-3:]
+            limit = (601 - len(context)) // len(context)
+            emit("context", "\n".join(line[:limit] for line in context))
+            with contextlib.suppress(queue.Full):
+                self.topic_queue.put_nowait(None)
+            if self.stop.is_set():
+                return
             prompt = question(text, not self.options.get("strict"), self.names)
             norm = re.sub(r"\W+", "", prompt.casefold())
             if not prompt or (norm == self.last[0] and time.monotonic() - self.last[1] < 25):
                 return
             self.last = (norm, time.monotonic())
-            self.ask(prompt)
+            self.ask(prompt, automatic=True)
 
-    def ask(self, prompt="", style=""):
+    def ask(self, prompt="", style="", *, automatic=False):
         with self.lock:
-            prompt = prompt or (self.lines[-1] if self.lines else "")
+            prompt = prompt.strip() if isinstance(prompt, str) else prompt
+            retrieval_query = prompt
             if not prompt:
-                return
-            emit("question", prompt)
-            if not self.chat:
+                latest = self.lines[-1] if self.lines else ""
+                detected = question(latest, not self.options.get("strict"), self.names) if latest else ""
+                prompt = detected or ("What should I say next about the latest discussion?" if latest else "")
+                if detected:
+                    retrieval_query = detected
+                elif prompt:
+                    retrieval_query = " ".join(line.split("  ", 1)[-1] for line in list(self.topic_lines)[-3:])
+            if not prompt or self.stop.is_set():
                 return
             self.generation += 1
             self.latest = prompt
+            emit("question", prompt, generation=self.generation, start_ms=self.start_ms)
+            if not self.chat:
+                return
+            norm = re.sub(r"\W+", "", prompt.casefold())
+            evidence_lines = []
+            for i, line in enumerate(self.lines):
+                prefix, tail = question_parts(line)
+                if re.sub(r"\W+", "", line.casefold()) == norm:
+                    continue
+                if (automatic and i == len(self.lines) - 1) or re.sub(r"\W+", "", tail.casefold()) == norm:
+                    line = prefix
+                if line:
+                    evidence_lines.append(line)
+            evidence = "\n".join(evidence_lines)[-4000:]
             with contextlib.suppress(queue.Empty):
                 self.pending.get_nowait()
-            self.pending.put_nowait((self.generation, prompt, "\n".join(self.lines), style or self.options["style"]))
-
-    def note_topic(self, lines):
-        with self.lock:
-            self.topic_lines.extend(lines)
-            now = time.monotonic()
-            if now - self.last_topic < 30:
-                return
-            self.last_topic = now
-            if self.chat:
-                with contextlib.suppress(queue.Full):
-                    self.topic_queue.put_nowait("\n".join(self.topic_lines))
-            else:
-                words = self.topic_now(self.topic_lines)
-                if words:
-                    emit("topic", words)
+            self.pending.put_nowait((self.generation, prompt, evidence, style or self.options["style"],
+                                     self.start_ms, retrieval_query))
 
     def topic_now(self, lines):
         words = [
@@ -134,80 +184,188 @@ class Replies:
     def topics(self):
         while not self.stop.is_set():
             try:
-                context = self.topic_queue.get(timeout=.5)
+                self.topic_queue.get(timeout=.5)
             except queue.Empty:
+                pass
+            self.refresh()
+
+    def highlights(self, lines):
+        selected = []
+        space = 600 - len(self.first_line)
+        for line in reversed(lines):
+            if line == self.first_line or space < 2:
                 continue
-            try:
-                words = " ".join("".join(self.chat.topic(context)).split())
-            except Exception:
-                continue
-            if words and not self.stop.is_set():
-                emit("topic", words.strip('." ') [:60])
+            if selected and len(line) + 1 > space:
+                break
+            selected.append(line[:space - 1])
+            space -= len(selected[-1]) + 1
+        previous = self.summary.removeprefix(self.first_line).strip()
+        if previous and space > 1:
+            selected.append(previous[:space - 1])
+        return "\n".join([self.first_line, *reversed(selected)])
+
+    def refresh(self, closing=False):
+        with self.lock:
+            now = time.monotonic()
+            if not self.dirty:
+                return
+            if not closing and (self.stop.is_set() or (
+                    self.last_topic is not None and now - self.last_topic < 30)):
+                return
+            self.last_topic = now
+            first_ms = self.dirty[0][1]
+            through, start_ms, _ = self.dirty[-1]
+            lines = [line for _, _, line in self.dirty]
+            recent = list(self.topic_lines)
+            previous = self.summary
+
+        result = {}
+        if self.chat and not closing:
+            with contextlib.suppress(Exception):
+                result = self.chat.overview(previous, "\n".join(lines), "\n".join(recent)[-4000:])
+
+        with self.publication:
+            if self.stop.is_set() and not closing:
+                return
+            if result:
+                self.summary = result["summary"]
+                topic = result["topic"]
+            else:
+                self.summary = self.highlights(lines)
+                topic = self.topic_now(line.split("  ", 1)[1] for line in recent)
+            if topic and (not self.timeline or
+                          self.timeline[-1]["text"].casefold().split() != topic.casefold().split()):
+                self.timeline.append(dict(start_ms=first_ms, text=topic))
+            with self.lock:
+                while self.dirty and self.dirty[0][0] <= through:
+                    self.dirty_size -= len(self.dirty.popleft()[2]) + 1
+            emit("overview", self.summary, start_ms=start_ms, topics=self.timeline.copy())
+            if self.save_overview:
+                self.save_overview(self.summary, self.timeline, start_ms)
+
+    def close_notes(self):
+        # Drain any publication already writing to SQLite, never the HTTP request.
+        with self.publication:
+            self.stop.set()
+        self.refresh(closing=True)
 
     @staticmethod
-    def parse(answer, snippets=()):
+    def split_reply(answer):
         text = (answer or "").strip()
-        ask = ""
-        if text.casefold().startswith("ask:") and "\n" in text:
-            first, _, rest = text.partition("\n")
-            ask = first[4:].strip()
-            text = rest.strip()
-        if text.casefold().strip(" .!") == "abstain":
-            return "", "Not enough context yet. I'll answer once the meeting covers it.", "abstain"
-        return ask, text, "library" if snippets else "meeting"
+        if text.casefold().startswith("ask:"):
+            first, _, body = text.partition("\n")
+            return first[4:].strip(), body.strip()
+        return "", text
+
+    @staticmethod
+    def parse(answer, prompt):
+        ask, text = Replies.split_reply(answer)
+        if not text or re.fullmatch(r"\W*abstain\W*", text, re.I):
+            text = f"I’d clarify “{prompt[:120]}” before committing. What can we verify first?"
+        return ask, text
+
+    FOLLOW_MARKER = re.compile(r"(?i)^follow[\s\-]*up\s*:\s*(.*)$")
+
+    @staticmethod
+    def split_coaching(body, *, final):
+        """Separate a trailing 'Follow-up: <question?>' line from answer text."""
+        lines = body.split("\n")
+        follow_up = ""
+        if lines:
+            last = lines[-1]
+            match = Replies.FOLLOW_MARKER.match(last.strip())
+            if match:
+                candidate = match.group(1).strip()
+                if candidate and candidate.endswith("?"):
+                    follow_up = candidate
+                    lines = lines[:-1]
+                elif not final:
+                    lines = lines[:-1]
+            elif not final and last.strip() and "follow-up:".startswith(last.strip().casefold()):
+                lines = lines[:-1]
+        return "\n".join(lines), follow_up
+
+    def current(self, seq):
+        return not self.stop.is_set() and seq == self.generation
 
     def run(self):
         while not self.stop.is_set():
             try:
-                seq, prompt, context, style = self.pending.get(timeout=.5)
+                seq, prompt, context, style, start_ms, retrieval_query = self.pending.get(timeout=.5)
             except queue.Empty:
+                continue
+            if not self.current(seq):
                 continue
             snippets = ()
             if self.library:
                 try:
-                    snippets = tuple(self.library.search(prompt))
+                    retrieved = self.library.retrieve(retrieval_query, context, start_ms)
                 except Exception:
-                    snippets = ()
+                    retrieved = None
+                if retrieved is not None:
+                    context, snippets = retrieved
+            meta = dict(generation=seq, start_ms=start_ms)
             answer = ""
-            shown = ""
-            ask = ""
-            settled = False
-            last = 0
+            last = -1.
             try:
                 for chunk in self.chat.stream(prompt, context, style, snippets):
                     answer += chunk
-                    if not settled:
-                        if "\n" not in answer and len(answer) <= 240:
-                            continue
-                        first, _, rest = answer.partition("\n")
-                        ask = first[4:].strip() if first.casefold().startswith("ask:") else ""
-                        shown = rest if ask else answer
-                        settled = True
-                    else:
-                        shown += chunk
-                    if len(shown) > 8000:
-                        break
+                    if len(answer) > 8000:
+                        raise ValueError("Oversized reply")
                     with self.lock:
-                        if self.stop.is_set() or seq != self.generation:
+                        if not self.current(seq):
                             break
                         now = time.monotonic()
-                        if (now - last >= .06 and shown.strip()
-                                and not shown.strip().casefold().startswith("abstain")):
-                            emit("answer", shown, ask=ask,
-                                 confidence="library" if snippets else "meeting",
-                                 source=snippets[0].capture if snippets else "",
-                                 score=round(snippets[0].score, 2) if snippets else 0)
-                            last = now
+                        if now - last < .06:
+                            continue
+                        ask, body = self.split_reply(answer)
+                        prefix = body.casefold().strip()
+                        if ("ask:".startswith(prefix)
+                                or "abstain".startswith(re.sub(r"^\W+|\W+$", "", prefix))):
+                            continue
+                        text, follow_up = self.split_coaching(body, final=False)
+                        emit("answer", text, ask=ask, follow_up=follow_up, confidence=None, **meta)
+                        last = now
                 else:
                     with self.lock:
-                        if seq == self.generation:
-                            final_ask, text, confidence = self.parse(answer, snippets)
-                            emit("answer", text, ask=final_ask, confidence=confidence,
-                                 source=snippets[0].capture if snippets else "",
-                                 score=round(snippets[0].score, 2) if snippets else 0)
+                        if not self.current(seq):
+                            continue
+                        ask, text = self.parse(answer, prompt)
+                        meta["ask"] = ask
+                        if text != self.split_reply(answer)[1]:
+                            emit("answer", "Needs confirmation.", follow_up="What would confirm this?",
+                                 confidence=0., basis="General suggestion",
+                                 gap="Verify against the transcript.", source="", **meta)
+                            continue
+                        body, follow_up = self.split_coaching(text, final=True)
+                        if follow_up and _norm(follow_up) in {_norm(prompt), _norm(ask)}:
+                            follow_up = ""
+                        meta["follow_up"] = follow_up
+                        emit("answer", body, confidence=None, **meta)
+                        with contextlib.suppress(queue.Empty):
+                            self.check_queue.get_nowait()
+                        self.check_queue.put_nowait((prompt, body, context, snippets, meta))
             except Exception:
-                if seq == self.generation and not self.stop.is_set():
-                    emit("error", "Answer failed. Check your model or provider. Transcription continues.")
+                with self.lock:
+                    if self.current(seq):
+                        emit("error", "Answer failed. Check your model or provider. Transcription continues.")
+
+    def checks(self):
+        while not self.stop.is_set():
+            try:
+                prompt, text, context, snippets, meta = self.check_queue.get(timeout=.5)
+            except queue.Empty:
+                continue
+            with self.lock:
+                if not self.current(meta["generation"]):
+                    continue
+            try:
+                result = self.chat.check_support(prompt, text, context, snippets)
+            except Exception:
+                result = dict(confidence=0., basis="Unverified", source="", gap="Evidence check unavailable.")
+            with self.lock:
+                if self.current(meta["generation"]):
+                    emit("answer", text, **meta, **result)
 
 
 def selected_zoom():
@@ -276,6 +434,7 @@ class Meeting:
         self.replies = Replies(options, self.stop)
         self.id = uuid.uuid4().hex
         self.store = None
+        self.retriever = None
         self.engine = None
         self.label = ""
         self.commands_in = ()
@@ -328,19 +487,23 @@ class Meeting:
                 elif cmd == "ask":
                     if not self.replies.chat:
                         emit("status", "Suggestions are off in transcript-only mode.")
-                    elif not self.replies.lines:
-                        emit("status", "Wait for a complete line of speech.")
                     else:
-                        self.replies.ask(action.get("text", ""), action.get("style", ""))
+                        text = (action.get("text") or "").strip()
+                        if text or self.replies.lines:
+                            self.replies.ask(text, action.get("style", ""))
+                        else:
+                            emit("status", "Wait for a complete line of speech.")
         finally:
             self.stop.set()
 
     def transcript(self, event):
         if self.store.save_line(event, event.utterance_id, 0):
             final = event.stability == "final"
-            emit("line", event.text, final=final)
-            if final and not self.stop.is_set():
-                self.replies.accept(event.text)
+            emit("line", event.text, final=final, start_ms=event.start_ms)
+            if final:
+                self.replies.accept(event.text, event.start_ms)
+                if self.retriever is not None:
+                    self.retriever.add_final(event.utterance_id, event.start_ms, event.text)
 
     def prepare(self, stack):
         from .transcription import MoonshineEngine
@@ -373,14 +536,29 @@ class Meeting:
             emit("metrics", f"{backend.model}  ·  Local speech {metrics['rtf']:.2f}s per audio second"
                  f"  ·  First output {metrics['first']:.2f}s  ·  {metrics['rate']:.0f} chunks/s")
 
+    def save_overview(self, summary, topics, through_ms):
+        try:
+            self.store.save_overview(self.id, summary, topics, through_ms)
+        except sqlite3.Error:
+            emit("error", "Could not save meeting summary. Transcription continues.")
+
     async def capture(self):
         from .dashboard.windows_audio import RATE
         from .models import SourceKind, AudioFrame, TranscriptionLanguage
         self.engine.start(self.id, [SourceKind.SYSTEM], TranscriptionLanguage.ENGLISH)
         self.store = CaptureInbox(self.root / "assistant.db")
         self.store.start(self.id, "meeting", self.source.get("name") or "Meeting audio", time.time())
-        self.replies.library = TranscriptLibrary(self.root / "assistant.db", self.id)
-        threading.Thread(target=self.replies.run, daemon=True).start()
+        project = " ".join(str(self.options.get("project") or "").split())
+        if project:
+            self.store.update(self.id, {"collection": project})
+        if self.replies.chat:
+            self.retriever = MeetingRetriever(self.root / "assistant.db", self.id, project)
+            self.replies.library = self.retriever
+            threading.Thread(target=self.retriever.run, args=(self.stop,), daemon=True).start()
+        self.replies.save_overview = self.save_overview
+        if self.replies.chat:
+            threading.Thread(target=self.replies.run, daemon=True).start()
+            threading.Thread(target=self.replies.checks, daemon=True).start()
         threading.Thread(target=self.replies.topics, daemon=True).start()
         audio = None
         opened = None
@@ -458,10 +636,14 @@ class Meeting:
         finally:
             if audio:
                 audio.stop.set()
+            self.stop.set()
             try:
                 self.engine.stop()
             finally:
-                self.store.finish(self.id, time.time())
+                try:
+                    self.replies.close_notes()
+                finally:
+                    self.store.finish(self.id, time.time())
 
     def run(self):
         testing = self.options["cmd"] == "benchmark"

@@ -107,6 +107,7 @@ class StoreFake:
     def start(self, *a): pass
     def finish(self, *a): pass
     def save_line(self, *a): return True
+    def save_overview(self, *a): self.overview = a
     def update(self, id, changes): self.updates.append(changes)
 
 
@@ -255,18 +256,78 @@ def test_chat_injects_library_only_when_given():
 
 
 def test_topic_throttles_and_emits(monkeypatch):
-    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: None)
-
-    class Backend:
-        def complete(self, messages, limit):
-            yield "billing migration"
-
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text, data)))
+    clock = [0]
+    monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    labels = iter(["Invoice export", "invoice   EXPORT", "Release dates", "Invoice export"])
     replies = worker.Replies({"style": "Shorter"}, threading.Event())
-    replies.chat = Chat(Backend())
-    replies.note_topic(["we need the invoice export"])
-    assert replies.topic_queue.qsize() == 1
-    replies.note_topic(["the csv path is blocked"])
-    assert replies.topic_queue.qsize() == 1
+    replies.chat = SimpleNamespace(overview=lambda previous, lines, topic_lines: {
+        "topic": next(labels), "summary": previous + lines[-20:]})
+    replies.accept("Invoice export", 1000)
+    replies.refresh()
+    clock[0] = 29
+    replies.accept("Still blocked", 29000)
+    replies.refresh()
+    assert len([e for e in events if e[0] == "overview"]) == 1
+    clock[0] = 30
+    replies.refresh()  # timeout during silence
+    for now, text in [(60, "Release dates"), (90, "Back to invoices")]:
+        clock[0] = now
+        replies.accept(text, now * 1000)
+        replies.refresh()
+    assert [t["start_ms"] for t in events[-1][2]["topics"]] == [1000, 60000, 90000]
+    assert "01:30" in events[-2][1] and "00:01" not in events[-2][1]
+
+
+def test_shutdown_during_overview(monkeypatch):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda k, text="", **kw: events.append((k, text, kw)))
+    started, release = threading.Event(), threading.Event()
+    def delayed(*args):
+        started.set()
+        release.wait(2)
+        return {"summary": "Obsolete", "topic": "Earlier plan"}
+    replies = worker.Replies({"style": "Technical"}, threading.Event())
+    replies.chat = SimpleNamespace(overview=delayed)
+    replies.accept("First proposal", 0)
+    thread = threading.Thread(target=replies.refresh)
+    thread.start()
+    assert started.wait(1)
+    replies.stop.set()
+    replies.accept("Can we ship Friday?", 65000)
+    replies.close_notes()
+    release.set()
+    thread.join(2)
+    assert not thread.is_alive() and replies.pending.empty()
+    assert events[-1][0] == "overview" and events[-1][2]["start_ms"] == 65000
+    assert "First proposal" in events[-1][1] and "01:05" in events[-1][1]
+    assert not any(e[1] == "Obsolete" for e in events)
+
+
+def test_stale_check_does_not_publish(monkeypatch):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda k, text="", **kw: events.append((k, text)))
+    started, release = threading.Event(), threading.Event()
+    def delayed(*args):
+        started.set()
+        release.wait(2)
+        return {"confidence": 1.}
+    replies = worker.Replies({"style": "Technical"}, threading.Event())
+    replies.chat = SimpleNamespace(check_support=delayed)
+    replies.check_queue.put(("First?", "Yes.", "", (), {"generation": 0}))
+    thread = threading.Thread(target=replies.checks)
+    thread.start()
+    assert started.wait(1)
+    replies.ask("Second?")
+    release.set()
+    # A second job acts as a barrier after the stale response.
+    started.clear()
+    replies.check_queue.put(("Second?", "Maybe.", "", (), {"generation": 1}))
+    assert started.wait(1)
+    replies.stop.set()
+    thread.join(2)
+    assert ("answer", "Yes.") not in events
 
 
 def test_local_topic_words():
@@ -275,50 +336,87 @@ def test_local_topic_words():
         "invoice export need"
 
 
-def test_parse_splits_ask_and_flags_abstain():
-    snippet = Snippet(0.94, "Q3 planning", 1.0, "ship the export")
-    assert worker.Replies.parse("Ask: Can we ship?\nYes if the test passes.", ()) == \
-        ("Can we ship?", "Yes if the test passes.", "meeting")
-    assert worker.Replies.parse("ABSTAIN", ()) == \
-        ("", "Not enough context yet. I'll answer once the meeting covers it.", "abstain")
-    assert worker.Replies.parse("Yes.", (snippet,))[2] == "library"
-    assert worker.Replies.parse("Ask: Can we ship? Yes.", ()) == \
-        ("", "Ask: Can we ship? Yes.", "meeting")
-    assert worker.Replies.parse("Abstain if you have a conflict.", ()) == \
-        ("", "Abstain if you have a conflict.", "meeting")
-    assert worker.Replies.parse("Ask: Can we ship?\nABSTAIN", ())[2] == "abstain"
+@pytest.mark.parametrize("raw", ["", "ABSTAIN", "Ask: Ship?\naBstain!"])
+def test_parse_recovery(raw):
+    assert worker.Replies.parse(raw, "Ship?")[1] == \
+        "I’d clarify “Ship?” before committing. What can we verify first?"
+    assert worker.Replies.parse("Ask: Ship?\nAbstain if unsure.", "Ship?") == \
+        ("Ship?", "Abstain if unsure.")
 
 
-def test_run_emits_parsed_answer_with_library_fields(monkeypatch):
-    events = []
-    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text, data)))
+@pytest.mark.parametrize("chunks", [[], ["Ask: Ship?\nA", "BST", "AIN!"]])
+def test_no_sentinel_flash(monkeypatch, chunks):
+    replies = worker.Replies({"style": "Technical"}, threading.Event())
+    replies.chat = SimpleNamespace(stream=lambda *args: iter(chunks))
+    answers = []
+    def record(kind, text="", **data):
+        if kind == "answer":
+            answers.append((text, data))
+            replies.stop.set()
+    monkeypatch.setattr(worker, "emit", record)
+    replies.ask("Ship?")
+    replies.run()
+    text, data = answers[0]
+    assert text == "Needs confirmation." and data["follow_up"] == "What would confirm this?"
+    assert data["confidence"] == 0 and data["basis"] == "General suggestion"
+    assert replies.check_queue.empty()
 
+
+def test_transcript_only_isolated_overviews(monkeypatch, tmp_path):
+    monkeypatch.setattr(worker, "emit", lambda *args, **kw: None)
+    store = CaptureInbox(tmp_path / "assistant.db")
+    for key in ("Alpha", "Beta"):
+        meeting = worker.Meeting(tmp_path, {"mode": "Local"})
+        meeting.store, meeting.id = store, key
+        store.start(key, "meeting", key, 0)
+        store.update(key, {"note": "Bookmark"})
+        meeting.replies.save_overview = meeting.save_overview
+        meeting.replies.accept(key + " planning", 3661000)
+        meeting.replies.refresh()
+        meeting.replies.accept("Closing " + key, 3665000)
+        meeting.replies.close_notes()
+        store.finish(key, 4000)
+    for key in ("Alpha", "Beta"):
+        item = store.detail(key)
+        assert item["summary"] == f"61:01  {key} planning\n61:05  Closing {key}"
+        assert item["note"] == "Bookmark"
+
+
+def test_run_emits_checked_answer(monkeypatch):
+    events, done = [], threading.Event()
+    def record(kind, text="", **data):
+        events.append((kind, text, data))
+        if kind == "answer" and data["confidence"] is not None:
+            done.set()
+    monkeypatch.setattr(worker, "emit", record)
+    calls = []
     class Backend:
         def complete(self, messages, limit):
-            yield "Ask: Can we ship?\n"
-            yield "Yes, if the test passes."
-
-    class Library:
-        def search(self, prompt):
-            return [Snippet(0.95, "Q3 planning", 1.0, "ship the export")]
+            calls.append(str(messages))
+            if len(calls) == 1:
+                yield "Ask: Ship?\nFriday is proposed. Approval is pending."
+            else:
+                yield json.dumps({"checks": [
+                    dict(sentence=1, state="supported", id="M1", quote="Friday is proposed", gap=""),
+                    dict(sentence=2, state="missing", id="", quote="", gap="Confirm approval.")]})
 
     replies = worker.Replies({"style": "Shorter"}, threading.Event())
     replies.chat = Chat(Backend())
-    replies.library = Library()
-    replies.generation = 1
-    replies.pending.put_nowait((1, "Can we ship?", "context", "Shorter"))
-    thread = threading.Thread(target=replies.run, daemon=True)
-    thread.start()
-    for _ in range(150):
-        if any(event[0] == "answer" and event[2].get("confidence") == "library" for event in events):
-            break
-        time.sleep(.02)
+    replies.library = SimpleNamespace(retrieve=lambda q, c, s, limit=3: (c, [Snippet(.95, "Planning", 1., "Other work")]))
+    replies.accept("Friday is proposed", 62000)
+    replies.accept("Can we ship Friday?", 65000)
+    assert events[-1][2] == dict(start_ms=65000, generation=1)
+    for target in (replies.run, replies.checks):
+        threading.Thread(target=target, daemon=True).start()
+    assert done.wait(2)
     replies.stop.set()
-    thread.join(2)
-    answer = [event for event in events if event[0] == "answer"][-1]
-    assert answer[1] == "Yes, if the test passes."
-    assert answer[2]["ask"] == "Can we ship?"
-    assert answer[2]["source"] == "Q3 planning" and answer[2]["score"] == 0.95
+    assert "0.95" not in calls[1] and calls[1].count("Can we ship Friday?") == 1
+    assert events[-2][2]["confidence"] is None
+    _, text, data = events[-1]
+    assert text == "Friday is proposed. Approval is pending."
+    assert data["confidence"] == .5 and data["gap"] == "Confirm approval."
+    assert data["ask"] == "Ship?" and data["basis"] == "Meeting" and not data["source"]
+    assert data["start_ms"] == 65000 and data["generation"] == 1
 
 
 def test_unresolved_auto_waits_and_emits_sources(monkeypatch, tmp_path):
@@ -440,7 +538,7 @@ def test_inbox_allows_source_name_update(tmp_path):
 
 def test_replies_uses_configured_names(monkeypatch):
     events = []
-    monkeypatch.setattr(worker, "emit", lambda *event: events.append(event))
+    monkeypatch.setattr(worker, "emit", lambda *event, **kw: events.append(event))
     worker.Replies({"style": "Technical", "names": "Alex"}, threading.Event()).accept("Alex, status?")
     assert [event[0] for event in events if event[0] == "question"] == ["question"]
     events.clear()
@@ -457,15 +555,28 @@ def test_provider_restrictions(base):
     assert provider("http://127.0.0.1:1234/v1/")[0].endswith("v1")
 
 
+def test_question_preserves_facts_in_same_final(monkeypatch):
+    monkeypatch.setattr(worker, "emit", lambda *args, **kw: None)
+    replies = worker.Replies({"style": "Technical"}, threading.Event())
+    replies.chat = object()
+    replies.accept("Friday is proposed. Can we ship?", 65000)
+    for automatic in (True, False):
+        if not automatic:
+            replies.ask("Can we ship?")
+        assert replies.pending.get_nowait()[1:] == ("Can we ship?", "Friday is proposed.", "Technical", 65000, "Can we ship?")
+
+
 def test_question_queue_is_bounded_and_isolated(monkeypatch):
     events = []
-    monkeypatch.setattr(worker, "emit", lambda *a: events.append(a))
+    monkeypatch.setattr(worker, "emit", lambda *a, **kw: events.append(a))
     a, b = [worker.Replies({"style": "Technical"}, threading.Event()) for _ in range(2)]
     a.chat = Chat(ChatCompletions("", ""))
     for line in ["Any thoughts?", "any thoughts", "How can we help?"]:
         a.accept(line)
-    assert len(events) == 2
-    assert a.pending.get_nowait()[1] == "How can we help?"
+    assert sum(e[0] == "question" for e in events) == 2
+    assert a.pending.get_nowait() == (2, "How can we help?", "Any thoughts?\nany thoughts", "Technical", 0, "How can we help?")
+    a.ask("Any thoughts?")
+    assert a.pending.get_nowait()[2] == "How can we help?"
     assert not b.lines and b.pending.empty()
 
 
@@ -487,7 +598,7 @@ def test_no_automatic_cloud(monkeypatch, tmp_path):
     monkeypatch.setattr(MoonshineEngine, "prepare", lambda self: None)
     monkeypatch.setattr(worker, "connect", lambda opts: pytest.fail("no permission for remote calls"))
     events = []
-    monkeypatch.setattr(worker, "emit", lambda *a: events.append(a))
+    monkeypatch.setattr(worker, "emit", lambda *a, **kw: events.append(a))
     session = worker.Meeting(tmp_path, {"mode": "Automatic"})
     with worker.contextlib.ExitStack() as stack:
         session.prepare(stack)
@@ -521,7 +632,8 @@ def test_capture_and_history(tmp_path, monkeypatch):
             meeting.stop.set()
 
         def stop(self):
-            pass
+            meeting.transcript(TranscriptEvent(meeting.id, SourceKind.SYSTEM, "tail", "Final decision.",
+                                               65000, 66000, 1, Stability.FINAL))
     meeting.engine = Speech()
 
     def capture(stop, emit, ready):
@@ -532,15 +644,28 @@ def test_capture_and_history(tmp_path, monkeypatch):
     asyncio.run(asyncio.wait_for(meeting.capture(), timeout=3))
     assert not (tmp_path / "captures.db").exists()
     item = CaptureInbox(tmp_path / "assistant.db").detail(meeting.id)
-    assert item["ended"] and len(item["lines"]) == 1
+    assert item["ended"] and len(item["lines"]) == 2
+    assert item["generated"]["through_ms"] == 65000
+    assert "Final decision." in item["summary"] and "Overwritten" not in item["summary"]
+    assert [kw["start_ms"] for (kind, _), kw in events if kind == "line"] == [0, 0, 65000]
     assert item["lines"][0]["text"] == "How do we start?"
     worker.history(tmp_path, {"page": "Meetings", "id": meeting.id, "note": "Keep this"})
     assert events[-1][1]["note"] == "Keep this"
+    detail = events[-1][0][1]
+    assert "Summary through 01:05" in detail and "Topics" in detail and "01:05  Final decision." in detail
+    store = CaptureInbox(tmp_path / "assistant.db")
+    store.save_overview(meeting.id, "Late", [], 0)
+    assert store.detail(meeting.id)["summary"] == item["summary"]
+    store.start("legacy", "meeting", "Legacy", 1)
+    store.save_line(TranscriptEvent("legacy", SourceKind.SYSTEM, "a", "Legacy text",
+                                   0, 10, 1, Stability.FINAL), "a", 0)
+    worker.history(tmp_path, {"page": "Meetings", "id": "legacy"})
+    assert events[-1][0][1] == "Legacy text"
 
 
 def test_server_autodiscovery_and_manual_override(monkeypatch):
     def get(url, **kwargs):
-        assert url == "http://llm.lan:8080/v1/models"
+        assert url == DEFAULT_BASE + "/models"
         assert not kwargs["trust_env"] and not kwargs["follow_redirects"] and not kwargs["headers"]
         return httpx.Response(200, request=httpx.Request("GET", url), json={"data": [{"id": "any-chat"}]})
     monkeypatch.setattr(httpx, "get", get)
@@ -551,8 +676,8 @@ def test_server_autodiscovery_and_manual_override(monkeypatch):
         connect({"key": "never-send-this"})
 
 
-@pytest.mark.parametrize("base", [DEFAULT_BASE + "/bad", "http://llm.lan:8081/v1",
-                                  "http://llm.lan.test:8080/v1", "http://llm.lan:8080/v1?token=x"])
+@pytest.mark.parametrize("base", ["http://example.test:8080/v1", "http://example.test:8081/v1",
+                                  "http://service.test:8080/v1", "http://example.test:8080/v1?token=x"])
 def test_lan_permission_is_scoped(base):
     with pytest.raises(ValueError):
         provider(base)
@@ -595,7 +720,7 @@ def test_server_down_keeps_transcription_and_questions(monkeypatch, tmp_path):
         raise httpx.ConnectError("offline")
     events = []
     monkeypatch.setattr(worker, "connect", offline)
-    monkeypatch.setattr(worker, "emit", lambda *event: events.append(event))
+    monkeypatch.setattr(worker, "emit", lambda *event, **kw: events.append(event))
     meeting = worker.Meeting(tmp_path, {"mode": "Server", "cmd": "start"})
     with worker.contextlib.ExitStack() as stack:
         meeting.prepare(stack)
@@ -603,3 +728,213 @@ def test_server_down_keeps_transcription_and_questions(monkeypatch, tmp_path):
         meeting.replies.accept("How would you handle this?")
     assert events[-1][0] == "question"
     assert any(kind == "error" for kind, _ in events)
+
+
+def test_project_option_sets_collection_on_start(monkeypatch, tmp_path):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda *a, **kw: events.append((a, kw)))
+    meeting = worker.Meeting(tmp_path, {"mode": "Local", "project": "  Atlas   plan ", "style": "Technical"})
+
+    class Speech:
+        def start(self, session, sources, lang):
+            pass
+
+        def accept(self, frame):
+            meeting.transcript(TranscriptEvent(meeting.id, SourceKind.SYSTEM, "u1", "Hello all.",
+                                               0, 900, 1, Stability.FINAL))
+            meeting.stop.set()
+
+        def stop(self):
+            pass
+
+    meeting.engine = Speech()
+
+    def capture(stop, emit, ready):
+        ready()
+        emit(np.zeros(1440, dtype=np.float32))
+        stop.wait(2)
+
+    monkeypatch.setattr(worker, "resolve_source", lambda source: ("Zoom", capture))
+    asyncio.run(asyncio.wait_for(meeting.capture(), timeout=3))
+    item = CaptureInbox(tmp_path / "assistant.db").detail(meeting.id)
+    assert item["collection"] == "Atlas plan"
+
+
+def test_history_saves_and_clears_project(tmp_path, monkeypatch):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text, data)))
+    store = CaptureInbox(tmp_path / "assistant.db")
+    store.start("m1", "meeting", "Meeting audio", 1.0)
+    worker.history(tmp_path, {"page": "Meetings", "id": "m1", "note": "Keep this", "project": " Atlas  plan "})
+    assert store.detail("m1")["collection"] == "Atlas plan"
+    assert store.detail("m1")["note"] == "Keep this"
+    worker.history(tmp_path, {"page": "Meetings", "id": "m1", "project": ""})
+    assert CaptureInbox(tmp_path / "assistant.db").detail("m1")["collection"] == ""
+    worker.history(tmp_path, {"page": "Meetings", "id": "m1", "note": "Again"})
+    assert CaptureInbox(tmp_path / "assistant.db").detail("m1")["collection"] == ""
+    assert CaptureInbox(tmp_path / "assistant.db").detail("m1")["note"] == "Again"
+
+
+def test_meeting_list_prefixes_project(tmp_path, monkeypatch):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text, data)))
+    store = CaptureInbox(tmp_path / "assistant.db")
+    store.start("m1", "meeting", "Meeting audio", 1.0)
+    store.update("m1", {"collection": "Atlas"})
+    store.start("m2", "meeting", "Meeting audio", 2.0)
+    worker.history(tmp_path, {"page": "Meetings"})
+    by_id = {item[0]: item[1] for item in events[-1][2]["items"]}
+    assert by_id["m1"].startswith("[Atlas] ")
+    assert not by_id["m2"].startswith("[")
+
+
+def test_ask_allows_typed_text_before_speech(monkeypatch, tmp_path):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text)))
+    meeting = worker.Meeting(tmp_path, {"mode": "Server", "cmd": "start", "style": "Shorter"})
+    meeting.replies.chat = SimpleNamespace(stream=lambda *args: iter(["Ask: ok\nDone."]))
+    meeting.commands_in = [
+        {"cmd": "ask", "text": "  Can we ship Friday?  ", "style": ""},
+        {"cmd": "stop"},
+    ]
+    meeting.commands()
+    assert ("question", "Can we ship Friday?") in events
+    assert not [event for event in events if event == ("status", "Wait for a complete line of speech.")]
+    seq, prompt = meeting.replies.pending.get_nowait()[:2]
+    assert (seq, prompt) == (1, "Can we ship Friday?")
+
+
+def test_blank_ask_without_speech_waits(monkeypatch, tmp_path):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text)))
+    meeting = worker.Meeting(tmp_path, {"mode": "Server", "cmd": "start"})
+    meeting.replies.chat = SimpleNamespace(stream=lambda *args: iter([]))
+    meeting.commands_in = [{"cmd": "ask", "text": "   ", "style": ""}, {"cmd": "stop"}]
+    meeting.commands()
+    assert ("status", "Wait for a complete line of speech.") in events
+
+
+def test_blank_ask_detects_question_on_latest_final(monkeypatch):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda *args, **kw: events.append(args))
+    replies = worker.Replies({"style": "Technical"}, threading.Event())
+    replies.chat = object()
+    replies.lines.append("Friday is proposed. Can we ship?")
+    replies.ask("")
+    assert events[-1][0] == "question"
+    seq, prompt, evidence, style, start_ms, retrieval_query = replies.pending.get_nowait()
+    assert (seq, prompt) == (1, "Can we ship?")
+    assert retrieval_query == "Can we ship?"
+
+
+def test_infer_falls_back_to_generic_prompt_and_queries_recent_lines(monkeypatch):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda *args, **kw: events.append(args))
+    replies = worker.Replies({"style": "Technical"}, threading.Event())
+    replies.chat = object()
+    replies.accept("The export is blocked by the CSV path.", 65000)
+    assert not [event for event in events if event[0] == "question"]
+    replies.ask("")
+    seq, prompt, evidence, style, start_ms, retrieval_query = replies.pending.get_nowait()
+    assert prompt == "What should I say next about the latest discussion?"
+    assert "CSV path" in evidence
+    assert "CSV path" in retrieval_query
+
+
+def test_split_coaching_separates_trailing_follow_up():
+    body = "Friday is possible, pending QA.\n- Export tests still open.\nFollow-up: Which tests block sign-off?"
+    assert worker.Replies.split_coaching(body, final=True) == \
+        ("Friday is possible, pending QA.\n- Export tests still open.", "Which tests block sign-off?")
+    assert worker.Replies.split_coaching("Done.\nfollow-UP:  Ready ? ", final=True) == ("Done.", "Ready ?")
+    assert worker.Replies.split_coaching("Done.\n- Bullet.", final=True) == ("Done.\n- Bullet.", "")
+
+
+def test_split_coaching_streaming_suppresses_partial_marker():
+    assert worker.Replies.split_coaching("Done.\nFollow-", final=False) == ("Done.", "")
+    assert worker.Replies.split_coaching("Done.\nFollow-up: Which tests", final=False) == ("Done.", "")
+    assert worker.Replies.split_coaching("Done.\nFollow-up: Which tests?", final=False) == \
+        ("Done.", "Which tests?")
+    assert worker.Replies.split_coaching("Done.\nFollow-up: Which tests", final=True) == \
+        ("Done.\nFollow-up: Which tests", "")
+
+
+def _follow_up_backend(stream_answer):
+    calls = []
+
+    class Backend:
+        def complete(self, messages, limit):
+            calls.append(str(messages))
+            if len(calls) == 1:
+                yield stream_answer
+            else:
+                yield json.dumps({"checks": [
+                    dict(sentence=1, state="supported", id="M1", quote="Done", gap="")]})
+
+    return Backend
+
+
+def test_follow_up_flows_through_answer_and_check(monkeypatch):
+    events, done = [], threading.Event()
+
+    def record(kind, text="", **data):
+        events.append((kind, text, data))
+        if kind == "answer" and data["confidence"] is not None:
+            done.set()
+
+    monkeypatch.setattr(worker, "emit", record)
+    replies = worker.Replies({"style": "Shorter"}, threading.Event())
+    replies.chat = Chat(_follow_up_backend("Ask: When?\nDone.\nFollow-up: Which tests block sign-off?")())
+    replies.library = SimpleNamespace(retrieve=lambda q, c, s, limit=3: (c, ()))
+    replies.ask("When?")
+    for target in (replies.run, replies.checks):
+        threading.Thread(target=target, daemon=True).start()
+    assert done.wait(2)
+    replies.stop.set()
+    streaming = [event for event in events if event[0] == "answer" and event[2].get("confidence") is None]
+    assert streaming and all(event[1] == "Done." for event in streaming)
+    assert all(event[2]["follow_up"] == "Which tests block sign-off?" for event in streaming)
+    checked = events[-1]
+    assert checked[1] == "Done." and checked[2]["follow_up"] == "Which tests block sign-off?"
+
+
+def test_duplicate_follow_up_is_dropped(monkeypatch):
+    events, done = [], threading.Event()
+
+    def record(kind, text="", **data):
+        events.append((kind, text, data))
+        if kind == "answer" and data["confidence"] is not None:
+            done.set()
+
+    monkeypatch.setattr(worker, "emit", record)
+    replies = worker.Replies({"style": "Shorter"}, threading.Event())
+    replies.chat = Chat(_follow_up_backend("Ask: Can we ship Friday?\nDone.\nFollow-up: Can we ship Friday?")())
+    replies.library = SimpleNamespace(retrieve=lambda q, c, s, limit=3: (c, ()))
+    replies.ask("Can we ship Friday?")
+    for target in (replies.run, replies.checks):
+        threading.Thread(target=target, daemon=True).start()
+    assert done.wait(2)
+    replies.stop.set()
+    assert events[-1][2]["follow_up"] == ""
+
+
+def test_stale_generation_discards_retrieval(monkeypatch):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text)))
+    retrieved = []
+
+    class Library:
+        def retrieve(self, query, context, start_ms, limit=3):
+            retrieved.append(query)
+            return (context, ())
+
+    replies = worker.Replies({"style": "Technical"}, threading.Event())
+    replies.library = Library()
+    replies.chat = SimpleNamespace(stream=lambda *args: pytest.fail("stale generation must not stream"))
+    replies.ask("First?")
+    replies.generation += 1
+    thread = threading.Thread(target=replies.run, daemon=True)
+    thread.start()
+    time.sleep(.1)
+    replies.stop.set()
+    thread.join(2)
+    assert not retrieved

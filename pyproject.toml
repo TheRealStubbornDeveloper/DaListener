@@ -46,6 +46,12 @@ best = [
 ]
 test = ["pytest>=8.0"]
 build = ["pyinstaller>=6.0"]
+rag = [
+  "lancedb==0.42.1",
+  "pyarrow==26.0.1",
+  "onnxruntime==1.32.0",
+  "tokenizers==0.23.3",
+]
 
 [project.scripts]
 dalistener = "dalistener.dashboard.server:main"
