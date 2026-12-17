@@ -873,6 +873,7 @@ name = "dalistener-native"
 version = "0.1.1"
 dependencies = [
  "png",
+ "raw-window-handle",
  "serde_json",
  "slint",
  "windows-sys 0.61.2",
@@ -3773,6 +3774,7 @@ dependencies = [
  "i-slint-renderer-software",
  "once_cell",
  "pin-weak",
+ "raw-window-handle",
  "slint-macros",
  "vtable",
 ]
