@@ -134,6 +134,7 @@ component Assistant inherits Rectangle {
     in property <bool> capture-excluded;
     in property <bool> insufficient;
     in property <bool> privacy-warning;
+    in property <bool> answers-available;
     in property <[string]> transcript;
     callback action(string);
 
@@ -264,6 +265,7 @@ export component Desk inherits Window {
     in-out property <bool> source-failed;
     in-out property <bool> source-switching;
     in-out property <string> previous-source-name;
+    in-out property <bool> answers-available;
     in-out property <bool> pinned: true;
     in-out property <bool> compact;
     in-out property <bool> collapsed;
@@ -477,6 +479,7 @@ export component Desk inherits Window {
                 capture-excluded: root.capture-excluded;
                 insufficient: root.insufficient;
                 privacy-warning: root.privacy-warning;
+                answers-available: root.answers-available;
                 transcript: root.transcript;
                 action(text) => { root.action(text); }
             }

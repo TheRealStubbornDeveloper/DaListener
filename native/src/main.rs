@@ -103,6 +103,8 @@ struct Card {
     gap: SharedString,
     confidence: Option<f64>,
     abstain: bool,
+    finished: bool,
+    failure: SharedString,
 }
 impl Card {
     fn tentative(&self, threshold: f64) -> bool {
@@ -259,6 +261,13 @@ impl Cards {
             card.basis = text(&v["basis"]);
             card.gap = text(&v["gap"]);
             card.abstain = v["abstain"] == true;
+            card.finished = v["final"] == true;
+        }
+    }
+    fn fail(&mut self, v: &Value) {
+        if let Some(card) = self.replies.back_mut().filter(|c| Some(c.generation) == v["generation"].as_u64()) {
+            card.failure = text(&v["text"]);
+            card.answer = SharedString::default();
         }
     }
     fn current(&self) -> Card {
@@ -280,6 +289,7 @@ struct App {
     meeting_active: bool,
     source_failed: bool,
     zoom_ready: bool,
+    answers_available: bool,
     revision: u64,
     count_revision: u64,
     write_pending: bool,
@@ -423,6 +433,7 @@ impl App {
         w.set_zoom_ready(self.zoom_ready);
         w.set_source_failed(self.source_failed);
         w.set_source_switching(self.meeting_active && !w.get_live() && !self.source_failed);
+        w.set_answers_available(self.answers_available);
         w.set_previous_source_name(
             self.previous_source.as_ref()
                 .map(|s| text(&s["name"]))
@@ -911,6 +922,7 @@ impl App {
                 w.set_paused(false);
                 w.set_provider(s.clone());
                 w.set_message(s);
+                self.answers_available = v["answers_available"] == true;
                 // Only a matching seq promotes the pending source.
                 let seq = v["seq"].as_u64().unwrap_or(0);
                 if seq == self.source_seq {
@@ -963,6 +975,7 @@ impl App {
                 });
             }
             "answer" => self.cards.answer(&v),
+            "answer_failed" => self.cards.fail(&v),
             "done" => {
                 self.control = None;
                 w.set_busy(false);
@@ -984,6 +997,7 @@ impl App {
                 self.confirmed_source = None;
                 self.previous_source = None;
                 self.source_failed = false;
+                self.answers_available = false;
                 if self.quitting {
                     let _ = slint::quit_event_loop();
                 }
@@ -1037,6 +1051,7 @@ fn main() -> Result<(), slint::PlatformError> {
         meeting_active: false,
         source_failed: false,
         zoom_ready: false,
+        answers_available: false,
         revision: 0,
         count_revision: 0,
         write_pending: false,

@@ -343,21 +343,21 @@ class Replies:
                         meta["abstain"] = abstain
                         if text != self.split_reply(answer)[1]:
                             emit("answer", "Needs confirmation.", follow_up="What would confirm this?",
-                                 confidence=0., basis="General suggestion",
-                                 gap="Verify against the transcript.", source="", **meta)
+                                confidence=0., basis="General suggestion",
+                                gap="Verify against the transcript.", source="", final=True, **meta)
                             continue
                         body, follow_up = self.split_coaching(text, final=True)
                         if follow_up and _norm(follow_up) in {_norm(prompt), _norm(ask)}:
                             follow_up = ""
                         meta["follow_up"] = follow_up
-                        emit("answer", body, confidence=None, **meta)
+                        emit("answer", body, confidence=None, final=True, **meta)
                         with contextlib.suppress(queue.Empty):
                             self.check_queue.get_nowait()
                         self.check_queue.put_nowait((prompt, body, context, snippets, meta))
             except Exception:
                 with self.lock:
                     if self.current(seq):
-                        emit("error", "Answer failed. Check your model or provider. Transcription continues.")
+                        emit("answer_failed", "Answer failed. Try again.", generation=seq)
 
     def checks(self):
         while not self.stop.is_set():
@@ -374,7 +374,7 @@ class Replies:
                 result = dict(confidence=0., basis="Unverified", source="", gap="Evidence check unavailable.")
             with self.lock:
                 if self.current(meta["generation"]):
-                    emit("answer", text, **meta, **result)
+                    emit("answer", text, final=True, **meta, **result)
 
 
 def selected_zoom():
@@ -681,7 +681,8 @@ class Meeting:
                     if self.store:
                         self.store.update(self.id, {"source_name": label})
                     emit("live", f"{label} · {self.label}".rstrip(" ·"),
-                         seq=opened_seq, source=wanted, source_label=label)
+                         seq=opened_seq, source=wanted, source_label=label,
+                         answers_available=self.replies.chat is not None)
                     if (psutil.virtual_memory().percent > 90
                             and time.monotonic() - self.last_pressure > 60):
                         self.last_pressure = time.monotonic()

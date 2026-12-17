@@ -1210,3 +1210,51 @@ def test_ready_timeout_fails_explicit_source(monkeypatch, tmp_path):
     failed = [event for event in events if event[0] == "source_failed"]
     assert failed and failed[0][1] == "Audio paused. Could not open Beta."
     assert meeting.paused.is_set()
+
+
+def test_question_emits_without_chat(monkeypatch):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text, data)))
+    replies = worker.Replies({"style": "Technical"}, threading.Event())
+    replies.chat = None
+    replies.accept("Can we ship Friday?")
+    assert [event[0] for event in events if event[0] == "question"] == ["question"]
+
+
+def test_answer_final_flag_on_terminal_paths(monkeypatch):
+    events = []
+    replies = worker.Replies({"style": "Technical"}, threading.Event())
+
+    def record(kind, text="", **data):
+        events.append((kind, text, data))
+        if kind == "answer" and data.get("final"):
+            replies.stop.set()
+
+    monkeypatch.setattr(worker, "emit", record)
+    replies.chat = SimpleNamespace(stream=lambda *args: iter(["Done."]))
+    replies.ask("Ship?")
+    replies.run()
+    answers = [event for event in events if event[0] == "answer"]
+    assert answers and answers[-1][2].get("final") is True
+
+
+def test_answer_failed_on_stream_exception(monkeypatch):
+    events = []
+    replies = worker.Replies({"style": "Technical"}, threading.Event())
+
+    def record(kind, text="", **data):
+        events.append((kind, text, data))
+        if kind in ("answer_failed", "error"):
+            replies.stop.set()
+
+    monkeypatch.setattr(worker, "emit", record)
+
+    def bad_stream(*args):
+        yield "partial"
+        raise ValueError("boom")
+
+    replies.chat = SimpleNamespace(stream=bad_stream)
+    replies.ask("Ship?")
+    replies.run()
+    assert any(kind == "answer_failed" for kind, _, _ in events)
+    assert not any(kind == "error" and "Answer failed" in text for kind, text, _ in events)
