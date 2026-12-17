@@ -1,9 +1,11 @@
 import asyncio
 import httpx
 import json
+import os
 import queue
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -1316,3 +1318,67 @@ def test_validate_settings_error_unchanged(monkeypatch):
     with pytest.raises(ConfigurationError) as exc:
         worker.validate({"base": "http://other-pc:8080/v1"})
     assert "HTTPS" in str(exc.value)
+
+
+def test_validate_wraps_all_connection_errors(monkeypatch):
+    """Regression: the frozen worker leaked raw httpx.ConnectError from the
+    chat step when a trusted LAN host resolved but was unreachable."""
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text)))
+
+    class BrokenChat:
+        def stream(self, *args, **kwargs):
+            raise OSError("FileNotFoundError from frozen bundle")
+            yield  # make it a generator
+
+    monkeypatch.setattr(worker, "connect", lambda opts: SimpleNamespace(model="test"))
+    monkeypatch.setattr(worker, "Chat", lambda backend: BrokenChat())
+    with pytest.raises(ConfigurationError) as exc:
+        worker.validate({"base": "http://z440:8080/v1", "model": "test"})
+    assert "Could not reach" in str(exc.value)
+    assert "FileNotFoundError" not in str(exc.value)
+
+
+def test_validate_success_path(monkeypatch):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text)))
+    monkeypatch.setattr(worker, "connect", lambda opts: SimpleNamespace(model="qwen4"))
+    monkeypatch.setattr(worker, "Chat", lambda backend: SimpleNamespace(
+        stream=lambda *a, **kw: iter(["Hello"])))
+    monkeypatch.setattr(worker, "remember_key", lambda opts: None)
+    worker.validate({"base": "http://127.0.0.1:8083/v1", "model": "qwen4"})
+    assert events == [("status", "Connected to qwen4. Speech stays on this PC.")]
+
+
+def test_validate_empty_answer(monkeypatch):
+    monkeypatch.setattr(worker, "emit", lambda *a, **kw: None)
+    monkeypatch.setattr(worker, "connect", lambda opts: SimpleNamespace(model="test"))
+    monkeypatch.setattr(worker, "Chat", lambda backend: SimpleNamespace(
+        stream=lambda *a, **kw: iter([""])))
+    with pytest.raises(ConfigurationError) as exc:
+        worker.validate({"base": "http://127.0.0.1:8083/v1", "model": "test"})
+    assert "No answer received" in str(exc.value)
+
+
+@pytest.mark.skipif(not (Path(__file__).resolve().parents[1] / "dist/DaListenerNative/worker/DaListenerWorker.exe").exists(),
+                    reason="frozen worker not built")
+def test_frozen_worker_validate_does_not_crash(tmp_path):
+    """Regression: a stale PyInstaller bundle leaked FileNotFoundError from
+    the httpx path. The frozen worker must handle validate safely."""
+    import subprocess
+    exe = Path(__file__).resolve().parents[1] / "dist/DaListenerNative/worker/DaListenerWorker.exe"
+    env = os.environ.copy()
+    env["DALISTENER_DATA_DIR"] = str(tmp_path)
+    proc = subprocess.run(
+        [str(exe)],
+        input=json.dumps({"cmd": "validate", "base": "http://127.0.0.1:8083/v1",
+                          "model": "qwen4", "mode": "Server"}) + "\n",
+        capture_output=True, text=True, timeout=15, env=env,
+    )
+    # Must not crash with a raw exception type name.
+    assert "FileNotFoundError" not in proc.stdout
+    assert "ModuleNotFoundError" not in proc.stdout
+    # Should either succeed or give a safe ConfigurationError message.
+    events = [json.loads(line) for line in proc.stdout.strip().split("\n") if line.strip()]
+    kinds = [e["kind"] for e in events]
+    assert "status" in kinds or "error" in kinds
