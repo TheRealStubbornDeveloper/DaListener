@@ -1,17 +1,17 @@
 import { Button, ComboBox, LineEdit, CheckBox, TextEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
 
 component Label inherits Text {
-    color: Palette.foreground;
+    color: Theme.text;
     font-size: 14px;
     vertical-alignment: center;
     wrap: word-wrap;
 }
 
 component Kicker inherits Label {
-    color: Palette.color-scheme == ColorScheme.dark ? #66dfc3 : #007968;
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 1px;
+    color: Theme.text-secondary;
+    font-size: Theme.t-group;
+    font-weight: Theme.t-group-weight;
 }
 
 component SpeechLog inherits Rectangle {
@@ -39,7 +39,7 @@ component SpeechLog inherits Rectangle {
     }
     Text {
         text: "Zoom audio only";
-        color: #7d9491;
+        color: Theme.text-secondary;
         padding: 4px;
         visible: root.speech.length == 0;
     }
@@ -57,19 +57,19 @@ component Action inherits Rectangle {
     accessible-enabled: enabled;
     accessible-action-default => { if enabled { clicked(); } }
     forward-focus: focus;
-    min-height: 37px;
-    max-height: 42px;
+    min-height: Theme.control-height;
+    max-height: 40px;
     min-width: name.preferred-width + 26px;
-    border-radius: 8px;
+    border-radius: Theme.r-sm;
     border-width: focus.has-focus ? 2px : 0px;
-    border-color: #37b99d;
+    border-color: Theme.accent;
     opacity: enabled ? 1 : 0.45;
-    background: primary ? (touch.has-hover ? #076957 : #087c68)
-        : active ? #259e8733 : touch.has-hover ? #8597b329 : #8597b312;
+    background: primary ? (touch.has-hover ? (Palette.color-scheme == ColorScheme.dark ? #B4BFFF : #3647A9) : Theme.accent)
+        : active ? Theme.accent-surface : touch.has-hover ? #8597b329 : #8597b312;
     name := Label {
         text: root.text;
         wrap: no-wrap;
-        color: root.primary ? white : Palette.foreground;
+        color: root.primary ? Theme.on-accent : Theme.text;
         font-weight: root.primary || root.active ? 650 : 450;
         horizontal-alignment: center;
     }
@@ -143,39 +143,38 @@ export component Desk inherits Window {
     callback action(string);
     title: overlay ? "DaListener  ·  Answers" : "DaListener";
     always-on-top: overlay && pinned;
-    preferred-width: overlay ? 490px : 980px;
-    preferred-height: overlay ? 550px : 685px;
-    min-width: overlay ? 448px : 850px;
-    min-height: overlay ? (collapsed ? 72px : compact ? 275px : 480px) : 615px;
-    background: Palette.background;
+    preferred-width: overlay ? 420px : 1120px;
+    preferred-height: overlay ? 320px : 760px;
+    min-width: overlay ? 360px : 760px;
+    min-height: overlay ? (collapsed ? 56px : compact ? 220px : 320px) : 540px;
+    background: Theme.bg;
     in-out property <string> theme: "System";
     changed theme => { Palette.color-scheme = theme == "Dark" ? ColorScheme.dark : theme == "Light" ? ColorScheme.light : ColorScheme.unknown; }
-    default-font-family: "Segoe UI";
     default-font-size: 14px;
     HorizontalLayout {
         if !root.overlay: Rectangle {
-            width: 179px;
-            background: #102b32;
+            width: 200px;
+            background: Theme.nav-bg;
             VerticalLayout {
                 padding: 16px; spacing: 9px;
-                Label { text: "DaListener"; font-weight: 700; font-size: 23px; color: white; height: 56px; horizontal-alignment: center; }
+                Label { text: "DaListener"; font-weight: 700; font-size: 23px; color: Theme.text; height: 56px; horizontal-alignment: center; }
                 for tab in ["Home","Live","Meetings","Inbox","Library","Settings"]: Rectangle {
-                    height: 42px; border-radius: 8px;
-                    background: root.page == tab ? #22514f : area.has-hover ? #193e44 : transparent;
+                    height: 42px; border-radius: Theme.r-sm;
+                    background: root.page == tab ? Theme.accent-surface : area.has-hover ? Theme.border : transparent;
                     accessible-role: button;
                     accessible-label: tab;
                     accessible-action-default => { root.action(tab); }
-                    Label { x: 16px; text: tab; color: root.page == tab ? #87ecd0 : #e4efee; font-weight: 550; }
-                    if root.page == tab: Rectangle { x: 0px; y: 10px; height: 22px; width: 3px; border-radius: 2px; background: #87ecd0; }
+                    Label { x: 16px; text: tab; color: root.page == tab ? Theme.accent : Theme.text; font-weight: 550; }
+                    if root.page == tab: Rectangle { x: 0px; y: 10px; height: 22px; width: 3px; border-radius: 2px; background: Theme.accent; }
                     nav := FocusScope {
                         key-pressed(e) => { if (e.text == Key.Return || e.text == " ") { root.action(tab); return accept; } return reject; }
                     }
-                    Rectangle { background: transparent; border-radius: 8px; border-width: nav.has-focus ? 1px : 0px; border-color: #87ecd0; }
+                    Rectangle { background: transparent; border-radius: Theme.r-sm; border-width: nav.has-focus ? 1px : 0px; border-color: Theme.accent; }
                     area := TouchArea { mouse-cursor: pointer; clicked => { nav.focus(); root.action(tab); } }
                 }
                 Rectangle { vertical-stretch: 1; }
-                Label { text: root.live ? (root.paused ? "●   Paused" : "●   Listening") : "●   Standby"; color: #87ecd0; font-weight: 650; }
-                Label { text: root.live ? root.provider : "Microphone off"; color: #b7cacc; font-size: 12px; }
+                Label { text: root.live ? (root.paused ? "●   Paused" : "●   Listening") : "●   Standby"; color: Theme.success; font-weight: 650; }
+                Label { text: root.live ? root.provider : "Microphone off"; color: Theme.text-secondary; font-size: 12px; }
                 Button { text: "Hide to tray"; clicked => { root.action("tray"); } }
             }
         }
@@ -183,27 +182,27 @@ export component Desk inherits Window {
             padding: root.compact && !root.collapsed ? 7px : root.overlay ? 16px : root.page == "Live" || root.page == "Settings" ? 18px : 28px;
             spacing: root.page == "Live" || root.page == "Settings" ? 6px : 12px;
             if !root.overlay: HorizontalLayout {
-                Label { text: root.page == "Home" ? "Meeting assistant" : root.page; font-size: 27px; font-weight: 650; }
+                Label { text: root.page == "Home" ? "Meeting assistant" : root.page; font-size: Theme.t-title; font-weight: Theme.t-title-weight; }
                 Rectangle { horizontal-stretch: 1; }
-                if root.topic != "": Label { text: "Topic  ·  " + root.topic; color: Palette.color-scheme == ColorScheme.dark ? #87ecd0 : #007365; font-size: 14px; vertical-alignment: center; }
+                if root.topic != "": Label { text: "Topic  ·  " + root.topic; color: Theme.accent; font-size: 14px; vertical-alignment: center; }
                 if root.live && !root.follow-speech: Action { text: "Jump to live"; clicked => { root.follow-speech = true; root.scroll-rev += 1; } }
                 if root.live: Action { text: "Open assistant"; clicked => { root.action("pop"); } }
                 if root.busy: Action { text: root.live ? "End meeting" : "Cancel"; clicked => { root.action("stop"); } }
             }
-            if root.warning != "" && !root.compact && !root.collapsed: Label { text: root.warning; color: Palette.color-scheme == ColorScheme.dark ? #ffbd77 : #9a470a; }
+            if root.warning != "" && !root.compact && !root.collapsed: Label { text: root.warning; color: Theme.warning; }
             if root.page == "Home" && !root.overlay: VerticalLayout {
                 spacing: 18px;
                 Rectangle {
                     min-height: 242px;
-                    border-radius: 18px; background: #133b40;
+                    border-radius: Theme.r-lg; background: Theme.surface;
                     VerticalLayout {
                         padding: 26px; spacing: 12px;
-                        Label { text: "ZOOM WORKPLACE"; color: #87ecd0; font-size: 12px; letter-spacing: 1.5px; font-weight: 700; }
-                        Label { text: root.live ? "Meeting in progress" : root.zoom ? "Zoom is open" : "Ready for your next meeting"; color: white; font-size: 25px; font-weight: 650; }
-                        Label { text: root.live ? root.provider : "Only the chosen audio source is captured. The microphone stays off."; color: #cee5e3; }
+                        Label { text: "ZOOM WORKPLACE"; color: Theme.text-secondary; font-size: 12px; letter-spacing: 1.5px; font-weight: 700; }
+                        Label { text: root.live ? "Meeting in progress" : root.zoom ? "Zoom is open" : "Ready for your next meeting"; color: Theme.text; font-size: 25px; font-weight: 650; }
+                        Label { text: root.live ? root.provider : "Only the chosen audio source is captured. The microphone stays off."; color: Theme.text-secondary; }
                         HorizontalLayout {
                             spacing: 10px;
-                            Label { text: "Audio source"; color: #cee5e3; vertical-alignment: center; }
+                            Label { text: "Audio source"; color: Theme.text-secondary; vertical-alignment: center; }
                             ComboBox {
                                 model: root.source-labels;
                                 current-index <=> root.source-index;
@@ -220,7 +219,7 @@ export component Desk inherits Window {
                     }
                 }
                 LineEdit { text <=> root.project; enabled: !root.busy; placeholder-text: "Project (optional)"; }
-                Kicker { text: "PROCESSING   /   " + root.mode; }
+                Kicker { text: "Processing   /   " + root.mode; }
                 Label { text: root.mode == "Server" ? "Audio stays on this PC. Questions, recent text and relevant meeting excerpts, including other projects, go to " + root.base : "Audio and transcript stay on this PC. Answer generation is off."; }
                 Label { text: "Confirm everyone agrees before starting. Meeting text is saved locally."; }
                 Label { text: root.hardware; }
@@ -237,7 +236,7 @@ export component Desk inherits Window {
                 spacing: 6px;
                 HorizontalLayout {
                     spacing: 8px;
-                    for title in ["ANSWERS","REPLY STYLE"]: Kicker { text: title; horizontal-stretch: 1; }
+                    for title in ["Answers","Reply style"]: Kicker { text: title; horizontal-stretch: 1; }
                 }
                 HorizontalLayout {
                     spacing: 8px;
@@ -260,14 +259,14 @@ export component Desk inherits Window {
                 LineEdit { text <=> root.names; enabled: !root.busy; placeholder-text: "Your name(s) for question detection, comma separated"; }
                 if root.mode == "Server": VerticalLayout {
                     spacing: 7px;
-                    Kicker { text: "OPENAI-COMPATIBLE PROVIDER"; }
+                    Kicker { text: "Answer server"; }
                     LineEdit { text <=> root.base; enabled: !root.busy; placeholder-text: "Server URL including /v1"; edited(_) => { root.secret = ""; root.model = ""; } }
                     LineEdit { text <=> root.model; enabled: !root.busy; placeholder-text: "Model ID · leave blank to discover a single model automatically"; }
                     if root.base == "http://127.0.0.1:8083/v1": Label { text: "Local model server requests stay on this PC. No API key is sent."; }
                     if root.base != "http://127.0.0.1:8083/v1": LineEdit { text <=> root.secret; enabled: !root.busy; input-type: password; placeholder-text: "Optional API key · leave blank to reuse a saved key"; }
                     Action { text: "Test server with sample text"; enabled: !root.busy; clicked => { root.action("validate"); } }
                 }
-                Kicker { text: "APPEARANCE"; }
+                Kicker { text: "Appearance"; }
                 HorizontalLayout {
                     spacing: 12px;
                     CheckBox { text: "Larger answers"; checked <=> root.large; }
@@ -284,7 +283,7 @@ export component Desk inherits Window {
             }
             if root.collapsed: HorizontalLayout {
                 spacing: 6px;
-                Kicker { text: root.paused ? "PAUSED" : root.live ? "●  ZOOM" : "STANDBY"; }
+                Kicker { text: root.paused ? "PAUSED" : root.live ? "●  ZOOM" : "STANDBY"; color: root.live && !root.paused ? Theme.success : Theme.text-secondary; }
                 Action { text: root.paused ? "Resume" : "Pause"; enabled: root.live; clicked => { root.action("pause"); } }
                 Action { text: "Expand"; clicked => { root.action("collapse"); } }
                 Action { text: "End"; enabled: root.busy; clicked => { root.action("stop"); } }
@@ -293,7 +292,7 @@ export component Desk inherits Window {
                 spacing: root.compact ? 2px : root.overlay ? 5px : 4px;
                 if root.overlay: HorizontalLayout {
                     spacing: 6px;
-                    Kicker { text: root.paused ? "PAUSED" : root.live ? "●  LIVE" : "STANDBY"; }
+                    Kicker { text: root.paused ? "PAUSED" : root.live ? "●  LIVE" : "STANDBY"; color: root.live && !root.paused ? Theme.success : Theme.text-secondary; }
                     if root.live && !root.follow-speech: Action { text: "Jump to live"; clicked => { root.follow-speech = true; root.scroll-rev += 1; } }
                     Rectangle { horizontal-stretch: 1; }
                     CheckBox { text: "Pin"; checked <=> root.pinned; }
@@ -301,12 +300,12 @@ export component Desk inherits Window {
                     Action { text: root.compact ? "Expand" : "Compact"; clicked => { root.action("compact"); } }
                 }
                 if root.overlay && root.topic != "": Kicker { text: "Topic  ·  " + root.topic; wrap: no-wrap; overflow: elide; }
-                Label { text: root.question == "" ? "Waiting for a question…" : root.question; font-size: root.compact ? 14px : 18px; font-weight: 650; max-height: root.compact ? 19px : 48px; overflow: elide; }
+                Label { text: root.question == "" ? "Waiting for a question…" : root.question; font-size: root.compact ? Theme.t-body : Theme.t-question; font-weight: 650; max-height: root.compact ? 19px : 48px; overflow: elide; }
                 if !root.compact && root.understanding != "": Label { text: "Understood as: " + root.understanding; font-size: 13px; wrap: no-wrap; overflow: elide; }
                 if root.byline != "": Label { text: root.byline; font-size: 12px; font-weight: 600; max-height: 34px; overflow: elide; }
-                if root.gap != "": Label { text: root.gap; font-size: 12px; color: Palette.color-scheme == ColorScheme.dark ? #ffbd77 : #9a470a; }
-                if !root.compact: Kicker { text: "WHAT TO SAY"; }
-                answer-box := TextEdit { read-only: true; text: root.answer; placeholder-text: "Answer suggestions appear here."; font-size: root.large ? 21px : 16px; vertical-stretch: 2; min-height: root.compact ? 48px : 60px; }
+                if root.gap != "": Label { text: root.gap; font-size: 12px; color: Theme.warning; }
+                if !root.compact: Kicker { text: "Suggested answer"; }
+                answer-box := TextEdit { read-only: true; text: root.answer; placeholder-text: "Answer suggestions appear here."; font-size: root.large ? Theme.t-answer-large : Theme.t-answer; vertical-stretch: 2; min-height: root.compact ? 48px : 60px; }
                 HorizontalLayout {
                     spacing: 5px;
                     Button { text: "‹"; clicked => { root.action("prev"); } }
@@ -320,7 +319,7 @@ export component Desk inherits Window {
                     spacing: 5px;
                     for item in ["Explain","Example","Technical","Clarify","Bookmark"]: Button { text: item; enabled: root.live; clicked => { root.action(item); } }
                 }
-                if root.overlay && !root.compact: Kicker { text: "RECENT SPEECH"; }
+                if root.overlay && !root.compact: Kicker { text: "Transcript"; }
                 if root.overlay && !root.compact: SpeechLog { speech: root.transcript; pin: root.scroll-rev; follow <=> root.follow-speech; min-height: 48px; vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 6px;
@@ -341,17 +340,17 @@ export component Desk inherits Window {
                     VerticalLayout {
                         spacing: 4px;
                         horizontal-stretch: 1;
-                        Kicker { text: "RECENT SPEECH"; }
+                        Kicker { text: "Transcript"; }
                         SpeechLog { speech: root.transcript; pin: root.scroll-rev; follow <=> root.follow-speech; min-height: 48px; vertical-stretch: 1; }
-                        Kicker { text: "CURRENT CONTEXT"; }
+                        Kicker { text: "Context"; }
                         TextEdit { read-only: true; text: root.context; min-height: 48px; }
                     }
                     VerticalLayout {
                         spacing: 4px;
                         horizontal-stretch: 1;
-                        Kicker { text: "RUNNING SUMMARY" + (root.through == "" ? "" : "   /   through " + root.through); }
+                        Kicker { text: "Summary" + (root.through == "" ? "" : "   /   through " + root.through); }
                         TextEdit { read-only: true; text: root.summary; min-height: 48px; }
-                        Kicker { text: "TOPIC TIMELINE"; }
+                        Kicker { text: "Topics"; }
                         TextEdit { read-only: true; text: root.topics; min-height: 48px; }
                     }
                 }
@@ -370,7 +369,7 @@ export component Desk inherits Window {
                     min-height: 85px;
                     for row[i] in root.records: Rectangle {
                         height: 38px; border-radius: 6px;
-                        background: root.selected == i ? #229e8533 : hit.has-hover ? #8597b326 : transparent;
+                        background: root.selected == i ? Theme.accent-surface : hit.has-hover ? #8597b326 : transparent;
                         Label { x: 8px; width: parent.width - 16px; text: row; overflow: elide; wrap: no-wrap; }
                         hit := TouchArea { clicked => { root.selected = i; root.action("detail"); } }
                     }
