@@ -82,8 +82,15 @@ def history(root, request):
 
 
 def validate(options):
-    backend = connect(options)
-    if not "".join(Chat(backend).stream("Say hello.", limit=150)).strip():
+    try:
+        backend = connect(options)
+        answer = "".join(Chat(backend).stream("Say hello.", limit=150)).strip()
+    except ConfigurationError:
+        raise
+    except Exception:
+        raise ConfigurationError(
+            "Could not reach the answer server. Check the address and your network.")
+    if not answer:
         raise ConfigurationError("No answer received. Check the model ID.")
     remember_key(options)
     emit("status", f"Connected to {backend.model}. Speech stays on this PC.")

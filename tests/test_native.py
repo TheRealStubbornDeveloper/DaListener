@@ -1299,3 +1299,20 @@ def test_api_key_allowed_on_default_base(monkeypatch):
     monkeypatch.setattr("httpx.stream", stream)
     list(backend.complete([{"role": "user", "content": "Hi?"}], 10))
     assert seen["headers"] == {"Authorization": "Bearer sk-test"}
+
+
+def test_validate_connection_failure_is_safe(monkeypatch):
+    def offline(opts):
+        raise httpx.ConnectError("Name or service not known: z440")
+    monkeypatch.setattr(worker, "connect", offline)
+    with pytest.raises(ConfigurationError) as exc:
+        worker.validate({"base": "http://z440:8080/v1"})
+    assert "Could not reach" in str(exc.value)
+    # The raw transport error and endpoint never leak into the message.
+    assert "z440" not in str(exc.value) and "ConnectError" not in str(exc.value)
+
+
+def test_validate_settings_error_unchanged(monkeypatch):
+    with pytest.raises(ConfigurationError) as exc:
+        worker.validate({"base": "http://other-pc:8080/v1"})
+    assert "HTTPS" in str(exc.value)
