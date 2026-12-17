@@ -277,8 +277,9 @@ class Chat:
         topic, summary = result.get("topic"), result.get("summary")
         if not isinstance(topic, str) or not isinstance(summary, str):
             return {}
-        topic, summary = " ".join(topic.split()), summary.strip()
-        if not 2 <= len(topic.split()) <= 4 or not 1 <= len(summary) <= 600:
+        topic = " ".join(topic.split()[:6])
+        summary = summary.strip()[:600].rstrip()
+        if not topic or not summary:
             return {}
         return {"topic": topic, "summary": summary}
 

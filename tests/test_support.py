@@ -186,9 +186,29 @@ def test_overview_uses_prior_topic_context_without_replaying_it_as_new():
 
 
 @pytest.mark.parametrize("response", [TimeoutError(), "truncated", '{"topic":"Ship date"}',
-                                      '{"topic":"Ship","summary":"New date"}',
                                       '{"topic":"Ship date","summary":" "}',
-                                      json.dumps({"topic": "Ship date", "summary": "x" * 601}),
                                       '{"topic":"Ship date","summary":123}'])
 def test_invalid_overview_signals_extractive_fallback(response):
     assert Chat(Backend(response)).overview("", "00:00 Friday is proposed.") == {}
+
+
+def test_overview_normalizes_out_of_range_llm_output():
+    """Regression: strict validation silently discarded valid LLM output
+    (topic outside 2-4 words, summary over 600 chars) and fell back to
+    keyword heuristics. Normalize instead of rejecting."""
+    long_summary = "word " * 200  # ~1000 chars
+    backend = Backend(json.dumps({
+        "topic": "Q4 release plan migration timeline discussion",
+        "summary": long_summary.strip(),
+    }))
+    result = Chat(backend).overview("", "00:01  line", "00:01  line")
+    assert result, "valid LLM output must not be discarded"
+    assert len(result["topic"].split()) <= 6
+    assert len(result["summary"]) <= 600
+
+
+def test_overview_rejects_genuinely_invalid_output():
+    backend = Backend(json.dumps({"topic": "", "summary": "  "}))
+    assert Chat(backend).overview("", "line", "line") == {}
+    backend = Backend("not json at all")
+    assert Chat(backend).overview("", "line", "line") == {}
