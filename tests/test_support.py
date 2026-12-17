@@ -85,7 +85,7 @@ def test_checker_has_only_the_writer_evidence_window_and_no_retrieval_metadata()
     writer = backend.messages[-1]["content"]
     result = chat.check_support(question, "Friday is proposed. Approval is pending.", context, library)
     assert result == {"confidence": 0.5, "basis": "Meeting", "gap": "No approval recorded.", "source": ""}
-    assert backend.limit == 256
+    assert backend.limit >= 512
     checker = " ".join(message["content"] for message in backend.messages)
     for text in ("out of scope", "question tail", "a fourth excerpt"):
         assert text not in writer and text not in checker
@@ -173,7 +173,7 @@ def test_overview_keeps_prior_decisions_and_separates_the_current_topic_window()
     assert payload["previous_summary"] == "Export approved."
     assert payload["new_finals"] == lines
     assert payload["topic_finals"] == lines[1:]
-    assert backend.limit == 256
+    assert backend.limit >= 512
 
 
 def test_overview_uses_prior_topic_context_without_replaying_it_as_new():
@@ -212,3 +212,18 @@ def test_overview_rejects_genuinely_invalid_output():
     assert Chat(backend).overview("", "line", "line") == {}
     backend = Backend("not json at all")
     assert Chat(backend).overview("", "line", "line") == {}
+
+
+def test_stream_leaves_room_for_reasoning_models():
+    """Regression: max_tokens=150 was fully consumed by the reasoning model's
+    thinking tokens, so the server cut answers mid-word. The answer stream must
+    request enough headroom for thinking + a complete reply."""
+    backend = Backend("A concise answer.")
+    list(Chat(backend).stream("When can we ship?"))
+    assert backend.limit >= 512
+
+
+def test_json_calls_leave_room_for_reasoning_models():
+    backend = Backend(json.dumps({"topic": "Ship date", "summary": "Friday."}))
+    Chat(backend).overview("", "00:00 Friday is proposed.")
+    assert backend.limit >= 512
