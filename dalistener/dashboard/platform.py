@@ -11,6 +11,8 @@ def open_folder(path: Path) -> None:
     if sys.platform == "win32":
         os.startfile(path)  # type: ignore[attr-defined]
     elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(path)])
+        subprocess.Popen(["open", str(path)],
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     else:
-        subprocess.Popen(["xdg-open", str(path)])
+        subprocess.Popen(["xdg-open", str(path)],
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
