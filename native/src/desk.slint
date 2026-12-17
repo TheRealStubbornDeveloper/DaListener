@@ -558,7 +558,7 @@ export component Desk inherits Window {
                     spacing: 12px;
                     // List pane (300px on wide, full width on narrow).
                     VerticalLayout {
-                        width: root.width >= 980px ? 300px : root.width - 200px - 56px;
+                        width: 300px;
                         vertical-stretch: 1;
                         spacing: 4px;
                         if root.records.length == 0 && root.history-error == "": Label { text: root.search != "" ? "No matches" : root.page == "Meetings" ? "No matching meetings." : root.page == "Inbox" ? "No captured items yet." : "No retained captures."; color: Theme.text-secondary; }

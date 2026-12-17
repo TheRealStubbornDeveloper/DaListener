@@ -1,4 +1,6 @@
 #![windows_subsystem = "windows"]
+#[cfg(feature = "review-check")]
+mod review_check;
 mod windows;
 mod worker;
 
@@ -1137,6 +1139,19 @@ fn main() -> Result<(), slint::PlatformError> {
             });
             slint::Timer::single_shot(Duration::from_secs(120), || dispatch("quit"));
             return slint::run_event_loop_until_quit();
+        }
+        #[cfg(feature = "review-check")]
+        if has("--snapshots") {
+            if let Some(dir) = std::env::var_os("DALISTENER_DATA_DIR").map(std::path::PathBuf::from) {
+                if review_check::active(&dir) {
+                    APP.with(|cell| {
+                        if let Some(app) = cell.borrow_mut().as_mut() {
+                            review_check::start(app, &w, dir);
+                        }
+                    });
+                    return slint::run_event_loop_until_quit();
+                }
+            }
         }
         if has("--snapshots") && std::env::var_os("DALISTENER_DATA_DIR").is_some() {
             slint::Timer::single_shot(Duration::from_millis(1000), || update(|app| {
