@@ -146,7 +146,7 @@ export component Desk inherits Window {
     preferred-width: overlay ? 420px : 1120px;
     preferred-height: overlay ? 320px : 760px;
     min-width: overlay ? 360px : 760px;
-    min-height: overlay ? (collapsed ? 56px : compact ? 220px : 320px) : 540px;
+    min-height: overlay ? (collapsed ? 68px : compact ? 220px : 320px) : 540px;
     background: Theme.bg;
     in-out property <string> theme: "System";
     changed theme => { Palette.color-scheme = theme == "Dark" ? ColorScheme.dark : theme == "Light" ? ColorScheme.light : ColorScheme.unknown; }
