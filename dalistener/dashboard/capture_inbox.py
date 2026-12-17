@@ -143,6 +143,10 @@ class CaptureInbox:
         item["pinned"] = bool(item["pinned"])
         return item
 
+    def pending_count(self) -> int:
+        with self.connect() as db:
+            return db.execute("SELECT COUNT(*) FROM captures WHERE kept = 0").fetchone()[0]
+
     def list(
         self, kept: bool, query: str, source: str, collection: str, since: float | None,
         before: float | None, offset: int,

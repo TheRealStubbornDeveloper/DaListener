@@ -939,3 +939,59 @@ def test_stale_generation_discards_retrieval(monkeypatch):
     replies.stop.set()
     thread.join(2)
     assert not retrieved
+
+def _seed_inbox(root, pending=61):
+    store = CaptureInbox(root / "captures.db")
+    base = 1_700_000_000.0
+    for i in range(pending):
+        store.start(f"cap-{i:03d}", "src", f"Topic {i:03d}", base + i)
+    store.start("kept-1", "src", "Kept one", base + 1000)
+    store.update("kept-1", {"kept": True})
+    return store
+
+
+def test_inbox_count_only_returns_count_without_previews(tmp_path, monkeypatch):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text, data)))
+    _seed_inbox(tmp_path)
+    worker.history(tmp_path, {"page": "Inbox", "count_only": True})
+    assert events == [("inbox_count", "", {"count": 61})]
+
+
+def test_inbox_lists_carry_count_regardless_of_query_and_offset(tmp_path, monkeypatch):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text, data)))
+    _seed_inbox(tmp_path)
+    worker.history(tmp_path, {"page": "Inbox", "query": ""})
+    first = events[-1]
+    assert first[0] == "list" and first[2]["count"] == 61 and first[2]["more"] is True
+    assert len(first[2]["items"]) == 60
+    worker.history(tmp_path, {"page": "Inbox", "query": "Topic 005"})
+    assert events[-1][2]["count"] == 61 and len(events[-1][2]["items"]) == 1
+    worker.history(tmp_path, {"page": "Inbox", "offset": 60})
+    assert events[-1][2]["count"] == 61 and len(events[-1][2]["items"]) == 1
+    worker.history(tmp_path, {"page": "Meetings"})
+    assert "count" not in events[-1][2]
+
+
+def test_inbox_keep_preserves_note_moves_to_library_and_refreshes_count(tmp_path, monkeypatch):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text, data)))
+    store = _seed_inbox(tmp_path)
+    store.update("cap-005", {"note": "important"})
+    worker.history(tmp_path, {"page": "Inbox", "id": "cap-005", "keep": True, "note": "important"})
+    assert events[-1] == ("kept", "", {"page": "Inbox", "id": "cap-005"})
+    assert not [event for event in events if event[0] == "detail"]
+    item = CaptureInbox(tmp_path / "captures.db").detail("cap-005")
+    assert item["kept"] is True and item["note"] == "important"
+    library = CaptureInbox(tmp_path / "captures.db").list(True, "", "", "", None, None, 0)
+    assert "cap-005" in [row["id"] for row in library["items"]]
+    worker.history(tmp_path, {"page": "Inbox", "count_only": True})
+    assert events[-1] == ("inbox_count", "", {"count": 60})
+
+
+def test_inbox_keep_truncates_note_to_existing_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "emit", lambda *args, **kw: None)
+    _seed_inbox(tmp_path)
+    worker.history(tmp_path, {"page": "Inbox", "id": "cap-001", "keep": True, "note": "n" * 20001})
+    assert len(CaptureInbox(tmp_path / "captures.db").detail("cap-001")["note"]) == 20000

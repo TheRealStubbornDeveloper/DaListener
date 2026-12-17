@@ -43,6 +43,9 @@ def history(root, request):
     from .dashboard.capture_inbox import CaptureInbox
     page = request["page"]
     store = CaptureInbox(root / ("assistant.db" if page == "Meetings" else "captures.db"))
+    if request.get("count_only"):
+        emit("inbox_count", count=store.pending_count())
+        return
     if request.get("id"):
         key = request["id"]
         changes = {}
@@ -54,6 +57,9 @@ def history(root, request):
             changes["collection"] = " ".join(str(request["project"] or "").split())
         if changes:
             store.update(key, changes)
+        if changes.get("kept"):
+            emit("kept", page=page, id=key)
+            return
         item = store.detail(key)
         metadata = item["generated"] or {}
         if page == "Meetings" and "through_ms" in metadata:
@@ -67,11 +73,12 @@ def history(root, request):
         emit("detail", text, note=item["note"], page=page, project=item.get("collection") or "")
         return
     rows = store.list(page == "Library", request.get("query", ""), "", "", None, None, request.get("offset", 0))
-    emit("list", page=page, more=rows["more"], probe=bool(request.get("probe")), items=[
+    extra = {"count": store.pending_count()} if page == "Inbox" else {}
+    emit("list", page=page, more=rows["more"], items=[
         [row["id"], (f'[{row["collection"]}] ' if row.get("collection") else "")
          + datetime.fromisoformat(row["started"]).astimezone().strftime("%b %d   %H:%M")
          + "     " + (row["title"] or row["source_name"]) + "     " + (row["preview"] or "")[:80]]
-        for row in rows["items"]])
+        for row in rows["items"]], **extra)
 
 
 def validate(options):

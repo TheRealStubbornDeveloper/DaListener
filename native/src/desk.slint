@@ -58,11 +58,13 @@ component Nav inherits Rectangle {
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { picked(label); }
-    Label { x: 16px; width: parent.width - (badge != "" ? 44px : 32px) - (trailing != "" ? 52px : 0px); text: label; color: page == label ? Theme.accent : Theme.text; font-weight: 550; overflow: elide; }
-    if badge != "": Rectangle {
-        x: parent.width - 34px; y: 9px; width: 22px; height: 24px; border-radius: 12px;
+    Label { x: 16px; width: parent.width - 32px - (badge != "" ? pill-label.preferred-width + 24px : 0px) - (trailing != "" ? 52px : 0px); text: label; color: page == label ? Theme.accent : Theme.text; font-weight: 550; overflow: elide; }
+    Rectangle {
+        visible: badge != "";
+        x: parent.width - 26px - pill-label.preferred-width; y: 9px;
+        width: pill-label.preferred-width + 16px; height: 24px; border-radius: 12px;
         background: Theme.accent-surface;
-        Label { text: badge; color: Theme.accent; font-size: 12px; horizontal-alignment: center; }
+        pill-label := Label { text: badge; color: Theme.accent; font-size: 12px; horizontal-alignment: center; }
     }
     if trailing != "": Label { x: parent.width - 62px; width: 52px; text: trailing; color: Theme.text-secondary; font-size: 12px; horizontal-alignment: right; }
     if page == label: Rectangle { x: 0px; y: 10px; height: 22px; width: 3px; border-radius: 2px; background: Theme.accent; }
@@ -285,8 +287,10 @@ export component Desk inherits Window {
     in-out property <bool> more;
     in-out property <int> offset;
     in-out property <string> elapsed-text: "";
-    in-out property <int> inbox-count: 0;
+    in-out property <int> inbox-count: -1;
     in-out property <string> aux: "Transcript";
+    in-out property <string> history-error;
+    in-out property <bool> history-writing: false;
     in-out property <bool> show-privacy: false;
     in-out property <bool> show-diag: false;
     in property <bool> zoom-source: false;
@@ -524,6 +528,7 @@ export component Desk inherits Window {
                 VerticalLayout {
                 spacing: 9px;
                 Label { text: root.page == "Meetings" ? "Completed assistant meetings. Search, review and add notes." : root.page == "Inbox" ? "Captured items awaiting review. Keep what matters; the rest is discarded." : "Retained captures you chose to keep."; color: Theme.text-secondary; }
+                if root.history-error != "": Label { text: root.history-error; color: Theme.warning; }
                 HorizontalLayout {
                     spacing: 8px;
                     LineEdit { text <=> root.search; placeholder-text: "Search by title or transcript"; accepted => { root.action("search"); } }
@@ -550,8 +555,8 @@ export component Desk inherits Window {
                 }
                 HorizontalLayout {
                     spacing: 8px;
-                    if root.page == "Inbox": Action { text: "Keep in Library"; enabled: root.selected >= 0; clicked => { root.action("keep"); } }
-                    Action { text: root.page == "Meetings" ? "Save notes & project" : "Save notes"; enabled: root.selected >= 0 && root.detail-ready; clicked => { root.action("note"); } }
+                    if root.page == "Inbox": Action { text: "Keep in Library"; enabled: root.selected >= 0 && !root.history-writing; clicked => { root.action("keep"); } }
+                    Action { text: root.page == "Meetings" ? "Save notes & project" : "Save notes"; enabled: root.selected >= 0 && root.detail-ready && !root.history-writing; clicked => { root.action("note"); } }
                 }
                 }
             }

@@ -143,6 +143,38 @@ fn display_items(items: &[Value], wanted: &Value) -> Vec<Value> {
     }
     items.to_vec()
 }
+// Auxiliary history workers emit terminal `done` like every worker; only these
+// kinds on the current revision and page may reach the foreground state machine.
+#[derive(Debug, PartialEq)]
+enum Aux {
+    Apply,
+    Fail,
+}
+fn aux_route(revision: u64, current: u64, page_matches: bool, kind: &str) -> Option<Aux> {
+    if revision != current {
+        return None;
+    }
+    match kind {
+        // A keep acknowledgement is processed even after navigation; the
+        // handler itself decides between reload and count-only refresh.
+        "kept" => Some(Aux::Apply),
+        "list" | "detail" if page_matches => Some(Aux::Apply),
+        "error" => Some(Aux::Fail),
+        _ => None,
+    }
+}
+fn count_update(revision: u64, current: u64, event: &Value) -> Option<i64> {
+    if revision != current {
+        return None;
+    }
+    match event["kind"].as_str() {
+        Some("inbox_count") | Some("list") => event["count"].as_i64().filter(|n| *n >= 0),
+        _ => None,
+    }
+}
+fn page_backtrack(page: &str, offset: i32, items: usize) -> bool {
+    page == "Inbox" && offset > 0 && items == 0
+}
 
 #[derive(Default)]
 struct Cards {
@@ -186,6 +218,8 @@ struct App {
     sources: Vec<Value>,
     source: Value,
     revision: u64,
+    count_revision: u64,
+    write_pending: bool,
     cards: Cards,
     lines: Rc<VecModel<SharedString>>,
     has_draft: bool,
@@ -344,7 +378,6 @@ impl App {
         }
     }
     fn action(&mut self, action: &str) {
-        let mut probe_inbox = false;
         let w = &self.main;
         match action {
             "Home" | "Settings" | "Live" => {
@@ -352,10 +385,12 @@ impl App {
             }
             "Meetings" | "Library" | "Inbox" | "search" | "forward" | "back" | "detail"
             | "keep" | "note" => {
+                if matches!(action, "keep" | "note") && self.write_pending {
+                    return;
+                }
                 if matches!(action, "Meetings" | "Inbox" | "Library") {
                     w.set_page(action.into());
                     w.set_search("".into());
-                    probe_inbox = action == "Inbox";
                 }
                 let mut req = json!({"cmd":"history","page":w.get_page().as_str(),"query":w.get_search().as_str()});
                 if matches!(action, "detail" | "keep" | "note") {
@@ -368,8 +403,12 @@ impl App {
                         w.set_detail_project("".into());
                         w.set_detail_ready(false);
                     }
-                    if action == "note" {
+                    if matches!(action, "keep" | "note") {
                         req["note"] = json!(w.get_note().as_str());
+                        self.write_pending = true;
+                        w.set_history_writing(true);
+                    }
+                    if action == "note" {
                         req["project"] = json!(w.get_detail_project().as_str());
                     }
                 } else {
@@ -388,18 +427,19 @@ impl App {
                     self.records.clear();
                     w.set_records(ModelRc::default());
                 }
+                w.set_history_error("".into());
+                let count_revision = if req["page"] == "Inbox" && req.get("id").is_none() {
+                    self.count_revision += 1;
+                    self.count_revision
+                } else {
+                    self.count_revision
+                };
                 self.revision += 1;
                 let revision = self.revision;
+                let save = matches!(action, "keep" | "note");
                 worker::start(req, move |event| {
                     let _ = slint::invoke_from_event_loop(move || {
-                        update(|app| {
-                            if revision == app.revision
-                                && (event["page"] == app.main.get_page().as_str()
-                                    || event["kind"] == "error")
-                            {
-                                app.event(event);
-                            }
-                        })
+                        update(|app| app.aux_event(revision, count_revision, save, event))
                     });
                 });
             }
@@ -561,15 +601,91 @@ impl App {
              _ => {}
          }
         self.sync();
-        if probe_inbox {
-            self.refresh_inbox();
-        }
     }
 
     fn refresh_inbox(&mut self) {
-        let req = json!({"cmd":"history","page":"Inbox","query":"","offset":0,"probe":true});
+        self.count_revision += 1;
+        let revision = self.count_revision;
+        let req = json!({"cmd":"history","page":"Inbox","count_only":true});
         worker::start(req, move |event| {
-            let _ = slint::invoke_from_event_loop(move || update(|app| app.event(event)));
+            let _ = slint::invoke_from_event_loop(move || {
+                update(|app| {
+                    if let Some(count) = count_update(revision, app.count_revision, &event) {
+                        app.main.set_inbox_count(count as i32);
+                    }
+                })
+            });
+        });
+    }
+    // Auxiliary history results: whitelist before the foreground state machine.
+    // Terminal `done` and lifecycle events from these workers never route here.
+    fn aux_event(&mut self, revision: u64, count_revision: u64, save: bool, event: Value) {
+        if revision != self.revision {
+            return;
+        }
+        let kind = event["kind"].as_str().unwrap_or("").to_string();
+        let on_page = event["page"] == self.main.get_page().as_str();
+        match aux_route(revision, self.revision, on_page, &kind) {
+            Some(Aux::Apply) => {
+                if let Some(count) = count_update(count_revision, self.count_revision, &event) {
+                    self.main.set_inbox_count(count as i32);
+                }
+                if kind == "kept" {
+                    self.write_pending = false;
+                    self.main.set_history_writing(false);
+                    self.count_revision += 1;
+                    if self.main.get_page() == "Inbox" {
+                        let w = &self.main;
+                        w.set_selected(-1);
+                        w.set_detail("".into());
+                        w.set_note("".into());
+                        w.set_detail_project("".into());
+                        w.set_detail_ready(false);
+                        self.records.clear();
+                        w.set_records(ModelRc::default());
+                        self.request_history_page();
+                    } else {
+                        self.refresh_inbox();
+                    }
+                    return;
+                }
+                self.write_pending = false;
+                self.main.set_history_writing(false);
+                let items = event["items"].as_array().map_or(0, Vec::len);
+                self.event(event);
+                if kind == "list" {
+                    let offset = self.main.get_offset();
+                    if page_backtrack(self.main.get_page().as_str(), offset, items) {
+                        self.main.set_offset(offset.saturating_sub(60));
+                        self.request_history_page();
+                    }
+                }
+            }
+            Some(Aux::Fail) => {
+                self.write_pending = false;
+                self.main.set_history_writing(false);
+                self.main.set_history_error(
+                    if save { "Could not save changes." } else { "Could not load history." }.into(),
+                );
+            }
+            None => {}
+        }
+    }
+    fn request_history_page(&mut self) {
+        let req = json!({"cmd":"history","page":self.main.get_page().as_str(),
+            "query":self.main.get_search().as_str(),"offset":self.main.get_offset()});
+        let count_revision = if req["page"] == "Inbox" {
+            self.count_revision += 1;
+            self.count_revision
+        } else {
+            self.count_revision
+        };
+        self.revision += 1;
+        let revision = self.revision;
+        worker::start(req, move |event| {
+            let _ = slint::invoke_from_event_loop(move || {
+                update(|app| app.aux_event(revision, count_revision, false, event))
+            });
         });
     }
 
@@ -583,10 +699,6 @@ impl App {
         let s = text(&v["text"]);
         match v["kind"].as_str().unwrap_or("") {
             "list" => {
-                if v["probe"] == true {
-                    w.set_inbox_count(v["items"].as_array().map_or(0, |a| a.len()) as i32);
-                    return;
-                }
                 let mut labels = Vec::<SharedString>::new();
                 for row in v["items"].as_array().unwrap() {
                     self.records.push(text(&row[0]).to_string());
@@ -737,6 +849,8 @@ fn main() -> Result<(), slint::PlatformError> {
         sources: vec![json!({"kind": "auto", "name": "Zoom (auto)"})],
         source: json!({"kind": "auto"}),
         revision: 0,
+        count_revision: 0,
+        write_pending: false,
         cards: Cards::default(),
         lines,
         has_draft: false,
@@ -817,9 +931,6 @@ fn main() -> Result<(), slint::PlatformError> {
             return slint::run_event_loop_until_quit();
         }
         if has("--snapshots") && std::env::var_os("DALISTENER_DATA_DIR").is_some() {
-            slint::Timer::single_shot(Duration::from_millis(200), || update(|app| {
-                app.event(json!({"kind":"list","probe":true,"items":[["1","Standup"],["2","Design review"]],"more":false}));
-            }));
             slint::Timer::single_shot(Duration::from_millis(1000), || update(|app| {
                 app.event(json!({"kind":"live","text":"Zoom (auto)"}));
             }));
@@ -886,6 +997,41 @@ fn main() -> Result<(), slint::PlatformError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn auxiliary_routing_whitelists_results_and_local_errors() {
+        // Only list/detail/kept on the current revision and page reach the
+        // foreground state machine; local errors report pane failures.
+        assert_eq!(aux_route(1, 1, true, "list"), Some(Aux::Apply));
+        assert_eq!(aux_route(1, 1, true, "detail"), Some(Aux::Apply));
+        assert_eq!(aux_route(1, 1, true, "kept"), Some(Aux::Apply));
+        // A keep acknowledgement survives navigation; stale ones never apply.
+        assert_eq!(aux_route(1, 1, false, "kept"), Some(Aux::Apply));
+        assert_eq!(aux_route(1, 2, false, "kept"), None);
+        assert_eq!(aux_route(1, 1, false, "error"), Some(Aux::Fail));
+        assert_eq!(aux_route(1, 1, true, "error"), Some(Aux::Fail));
+        assert_eq!(aux_route(1, 2, true, "list"), None);
+        assert_eq!(aux_route(1, 1, false, "list"), None);
+        // Terminal done and lifecycle events from auxiliary workers never route.
+        assert_eq!(aux_route(1, 1, true, "done"), None);
+        assert_eq!(aux_route(1, 1, true, "line"), None);
+        assert_eq!(aux_route(1, 1, true, "live"), None);
+    }
+    #[test]
+    fn count_acceptance_requires_newest_valid_count() {
+        assert_eq!(count_update(3, 3, &json!({"kind": "inbox_count", "count": 61})), Some(61));
+        assert_eq!(count_update(3, 3, &json!({"kind": "list", "count": 60})), Some(60));
+        assert_eq!(count_update(3, 3, &json!({"kind": "inbox_count", "count": -1})), None);
+        assert_eq!(count_update(3, 3, &json!({"kind": "list"})), None);
+        assert_eq!(count_update(2, 3, &json!({"kind": "inbox_count", "count": 9})), None);
+        assert_eq!(count_update(3, 3, &json!({"kind": "error", "text": "x"})), None);
+    }
+    #[test]
+    fn empty_inbox_page_steps_back_one_page() {
+        assert!(page_backtrack("Inbox", 60, 0));
+        assert!(!page_backtrack("Inbox", 0, 0));
+        assert!(!page_backtrack("Inbox", 60, 3));
+        assert!(!page_backtrack("Meetings", 60, 0));
+    }
     #[test]
     fn source_preference_round_trips() {
         assert_eq!(preferred_source(&json!({})), json!({"kind": "auto"}));
