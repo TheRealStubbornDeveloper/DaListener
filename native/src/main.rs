@@ -180,6 +180,7 @@ struct App {
     cards: Cards,
     lines: Rc<VecModel<SharedString>>,
     has_draft: bool,
+    live_start: Option<std::time::Instant>,
     tray: bool,
     quitting: bool,
 }
@@ -333,6 +334,7 @@ impl App {
         }
     }
     fn action(&mut self, action: &str) {
+        let mut probe_inbox = false;
         let w = &self.main;
         match action {
             "Home" | "Settings" | "Live" => {
@@ -343,6 +345,7 @@ impl App {
                 if matches!(action, "Meetings" | "Inbox" | "Library") {
                     w.set_page(action.into());
                     w.set_search("".into());
+                    probe_inbox = action == "Inbox";
                 }
                 let mut req = json!({"cmd":"history","page":w.get_page().as_str(),"query":w.get_search().as_str()});
                 if matches!(action, "detail" | "keep" | "note") {
@@ -542,12 +545,20 @@ impl App {
                 };
                 if !oversized {
                     self.cards.index = self.cards.replies.len().saturating_sub(1);
-                    self.send(json!({"cmd":"ask","style":if action=="retry"||action=="ask"{""}else{action},"text":text}));
-                }
-            }
-            _ => {}
-        }
+                     self.send(json!({"cmd":"ask","style":if action=="retry"||action=="ask"{""}else{action},"text":text}));
+                 }
+             }
+             _ => {}
+         }
         self.sync();
+        if probe_inbox {
+            self.refresh_inbox();
+        }
+    }
+
+    fn refresh_inbox(&mut self) {
+        let req = json!({"cmd":"history","page":"Inbox","query":"","offset":0,"probe":true});
+        worker::start(req, |_event| {});
     }
 
     fn event(&mut self, v: Value) {
@@ -555,6 +566,10 @@ impl App {
         let s = text(&v["text"]);
         match v["kind"].as_str().unwrap_or("") {
             "list" => {
+                if v["probe"] == true {
+                    w.set_inbox_count(v["items"].as_array().map_or(0, |a| a.len()) as i32);
+                    return;
+                }
                 let mut labels = Vec::<SharedString>::new();
                 for row in v["items"].as_array().unwrap() {
                     self.records.push(text(&row[0]).to_string());
@@ -603,6 +618,9 @@ impl App {
             }
             "live" => {
                 let first = !w.get_live();
+                if first {
+                    self.live_start = Some(std::time::Instant::now());
+                }
                 w.set_live(true);
                 w.set_paused(false);
                 w.set_provider(s.clone());
@@ -652,6 +670,8 @@ impl App {
                     w.set_message("Cancelled.".into());
                 }
                 w.set_live(false);
+                self.live_start = None;
+                w.set_elapsed_text("".into());
                 if self.quitting {
                     let _ = slint::quit_event_loop();
                 }
@@ -703,12 +723,18 @@ fn main() -> Result<(), slint::PlatformError> {
         cards: Cards::default(),
         lines,
         has_draft: false,
+        live_start: None,
         tray: true,
         quitting: false,
     };
     app.load();
     app.sync();
     APP.with(|cell| *cell.borrow_mut() = Some(app));
+    APP.with(|cell| {
+        if let Some(app) = cell.borrow_mut().as_mut() {
+            app.refresh_inbox();
+        }
+    });
     dispatch("scan");
     let args = std::env::args().collect::<Vec<_>>();
     let has = |s: &str| args.iter().any(|arg| arg == s);
@@ -717,6 +743,22 @@ fn main() -> Result<(), slint::PlatformError> {
             let _ = slint::invoke_from_event_loop(move || dispatch(action));
         });
     }
+    let clock = slint::Timer::default();
+    let weak = w.as_weak();
+    clock.start(
+        slint::TimerMode::Repeated,
+        Duration::from_secs(1),
+        move || {
+            let live_start = APP.with(|cell| cell.borrow().as_ref().and_then(|a| a.live_start));
+            if let Some(w) = weak.upgrade() {
+                if let Some(t) = live_start {
+                    w.set_elapsed_text(elapsed(t.elapsed().as_millis() as u64).into());
+                } else if w.get_elapsed_text() != "" {
+                    w.set_elapsed_text("".into());
+                }
+            }
+        },
+    );
     let timer = slint::Timer::default();
     let weak = w.as_weak();
     timer.start(
@@ -758,7 +800,13 @@ fn main() -> Result<(), slint::PlatformError> {
             return slint::run_event_loop_until_quit();
         }
         if has("--snapshots") && std::env::var_os("DALISTENER_DATA_DIR").is_some() {
-            for (n, page) in ["Home", "Settings", "Live", "Answers"]
+            slint::Timer::single_shot(Duration::from_millis(200), || update(|app| {
+                app.event(json!({"kind":"list","probe":true,"items":[["1","Standup"],["2","Design review"]],"more":false}));
+            }));
+            slint::Timer::single_shot(Duration::from_millis(1000), || update(|app| {
+                app.event(json!({"kind":"live","text":"Zoom (auto)"}));
+            }));
+            for (n, page) in ["Home", "Settings", "Live", "Answers", "Inbox"]
                 .into_iter()
                 .enumerate()
             {
