@@ -1,6 +1,6 @@
 # Working on DaListener
 
-DaListener is a local FastAPI bridge and React/TypeScript dashboard for transcribing Chromium tabs and uploaded media. The normal entry point (`dalistener`, `dalistener-dashboard`, or `python -m dalistener.dashboard.server`) serves the built dashboard over loopback. `dalistener-legacy` starts the separate PySide6 desktop app.
+DaListener ships as a Windows Zoom copilot: the Rust/Slint native app (`native/`) listens to Zoom playback, transcribes locally, and shows suggested answers, driven by a bundled Python worker (`dalistener/native_worker.py`). The FastAPI dashboard server (`dalistener/dashboard/server.py`) is the headless capture backend for browser-tab capture, uploads, and exports; its React UI (`frontend/`) is deprecated and stays in-repo only until those features are ported to the native UI. The backend entry point (`dalistener` or `python -m dalistener.dashboard.server`) serves the built dashboard over loopback.
 
 ## Setup and verification
 
@@ -23,14 +23,16 @@ For source-mode smoke testing, run `.\.venv\Scripts\python.exe -m dalistener.das
 | Area | Files |
 | --- | --- |
 | HTTP routes, WebSockets, startup, and session auth | `dalistener/dashboard/server.py`, `auth.py`, `settings.py` |
-| Browser capture, dashboard API client, and UI | `frontend/src/capture.ts`, `api.ts`, `types.ts`, `App.tsx` |
+| Native shell (UI, tray, shortcuts, window management) | `native/src/main.rs`, `windows.rs`, `worker.rs`, `desk.slint` |
+| Native worker (capture, transcription, answers, notes) | `dalistener/native_worker.py`, `assistant.py`, `answer_provider.py`, `rag.py`, `library.py` |
+| Native packaging | `packaging/native.spec`, `packaging/windows/Native.wxs`, `build-native.ps1`, `build-msi.ps1 -Native` |
+| Browser capture, dashboard API client, deprecated UI | `frontend/src/capture.ts`, `api.ts`, `types.ts`, `App.tsx` |
 | Meeting lifecycle, provider routing, and events | `dalistener/dashboard/meetings.py`, `provider_mode.py`, `events.py` |
 | Streaming transcription and local model management | `dalistener/dashboard/openai_realtime.py`, `local_provider.py`, `local_models.py`; shared engines in `dalistener/transcription.py` and hardware detection in `dalistener/capability.py` |
 | Media upload jobs, notes/Q&A, and billing | `dalistener/dashboard/uploads.py`, `intelligence.py`, `pricing.py`, `usage.py` |
 | Windows background listening and app source selection | `dalistener/dashboard/background_capture.py`, `windows_audio.py`, `desktop.py` |
 | Capture Inbox persistence, routes, and review UI | `dalistener/dashboard/capture_inbox.py`, `dalistener/dashboard/capture_routes.py`, `frontend/src/CaptureWorkspace.tsx` |
 | SQLite transcript revisions, notes, and exports | `dalistener/storage.py`, `models.py` |
-| Legacy desktop capture | `dalistener/app.py`, `audio.py`, `session.py` |
 
 Within each row, unqualified filenames are relative to the first file's directory unless otherwise stated.
 
@@ -42,4 +44,4 @@ Within each row, unqualified filenames are relative to the first file's director
 - Respect the provider policy on each entry point: Local keeps media and transcript content on-device, Cloud does not fall back locally, and Auto can fall back to prepared local providers. Preserve the per-upload override and the active provider shown to the user.
 - Keep the dashboard and managed `llama-server` loopback-only. Preserve dashboard session checks on HTTP and WebSocket paths. Keep provider credentials in the Python bridge and OS keychain or environment; never expose them in responses or frontend bundles. Use synthetic media and a separate `DALISTENER_DATA_DIR` for manual verification when appropriate.
 - When changing an API payload or event, check `dalistener/dashboard/contracts.py`, its producers in the backend, and consumers in `frontend/src/api.ts`, `types.ts`, and `App.tsx`. Keep older SQLite databases readable and preserve final transcript immutability.
-- Build releases locally using the root `build-*` scripts and `packaging/` definitions. macOS packages must be built on macOS. Keep generated builds, models, transcripts, databases, logs, and secrets out of Git.
+- Build releases locally using the root `build-*` scripts and `packaging/` definitions: the product is `build-native.ps1` / `build-msi.ps1 -Native` (version from `native/Cargo.toml`); the deprecated dashboard backend is `build-dashboard.ps1` (`-Offline` for the full package) / `build-msi.ps1` (version from `pyproject.toml`). macOS packages must be built on macOS. Keep generated builds, models, transcripts, databases, logs, and secrets out of Git.
