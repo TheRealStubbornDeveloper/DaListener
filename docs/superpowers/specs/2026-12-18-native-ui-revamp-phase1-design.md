@@ -2,7 +2,7 @@
 
 ## Intent
 
-Phase 1 of the Astra-reviewed UI/UX revamp (full review: `.superpowers/astra-ux-review-full.md`, decisions approved by the owner as recommended). Establish the shared visual foundation in the native Slint app so later phases (floating assistant, shell/Live migration) build on one design system. Visual-only: no behavior, property, callback, or accessibility changes.
+Phase 1 of the Astra-reviewed UI/UX revamp (full review: `docs/superpowers/specs/2026-12-18-astra-ux-review.md`, decisions approved by the owner as recommended). Establish the shared visual foundation in the native Slint app so later phases (floating assistant, shell/Live migration) build on one design system. Visual-only: no behavior, property, callback, or accessibility changes.
 
 ## Approved design decisions (all per Astra's recommendation)
 
