@@ -3,7 +3,9 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
 
-$BuildScript = if ($Native) { ".\build-native.ps1" } else { ".\build-release.ps1" }
+$DashVersion = (Select-String -Path ".\pyproject.toml" -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+$NativeVersion = (Select-String -Path ".\native\Cargo.toml" -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+$BuildScript = if ($Native) { ".\build-native.ps1" } else { ".\build-dashboard.ps1" }
 if (-not $UseExistingBuild) {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $BuildScript
     if ($LASTEXITCODE -ne 0) { throw "The portable application build failed." }
@@ -36,7 +38,7 @@ $env:PATH = "$DotnetDir;$env:PATH"
 $Payload = if ($Native) { "$Root\dist\DaListenerNative" } else { "$Root\dist\DaListener" }
 $Definition = if ($Native) { ".\packaging\windows\Native.wxs" } else { ".\packaging\windows\Package.wxs" }
 $Exe = Join-Path $Payload "DaListener.exe"
-$Msi = if ($Native) { "$Root\dist\DaListener-Native-0.1.1-windows-x64.msi" } else { "$Root\dist\DaListener-0.3.0-alpha.2-windows-x64.msi" }
+$Msi = if ($Native) { "$Root\dist\DaListener-Native-$NativeVersion-windows-x64.msi" } else { "$Root\dist\DaListener-$DashVersion-windows-x64.msi" }
 $SignTool = Get-Command "signtool.exe" -ErrorAction SilentlyContinue
 $Pfx = $env:DALISTENER_WINDOWS_SIGN_PFX
 $PfxPassword = $env:DALISTENER_WINDOWS_SIGN_PASSWORD

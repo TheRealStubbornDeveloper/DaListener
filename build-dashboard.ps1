@@ -1,23 +1,62 @@
 param(
+    [switch]$Offline,
     [string]$PreparedModels = "$env:LOCALAPPDATA\DaListener\DaListener\Models\LocalFallback",
     [switch]$SkipApplicationBuild
 )
 
+# Deprecated dashboard packaging (the native app is the product; see build-native.ps1).
+# Default: portable zip. -Offline: additionally the full offline package with bundled models.
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Version = "0.3.0-alpha.2"
+Set-Location $Root
+
+$VersionMatch = Select-String -Path (Join-Path $Root "pyproject.toml") -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+if (-not $VersionMatch) { throw "Version not found in pyproject.toml." }
+$Version = $VersionMatch.Matches[0].Groups[1].Value
+
+if (-not $SkipApplicationBuild) {
+    if (-not (Test-Path ".venv\Scripts\python.exe")) {
+        throw "Run setup.bat before building a release."
+    }
+
+    & ".venv\Scripts\python.exe" -m pip install -e ".[build,local-fallback]"
+    if ($LASTEXITCODE -ne 0) { throw "Build dependencies could not be installed." }
+    Push-Location "frontend"
+    & npm.cmd install
+    if ($LASTEXITCODE -ne 0) { throw "Frontend dependencies could not be installed." }
+    & npm.cmd run build
+    if ($LASTEXITCODE -ne 0) { throw "Dashboard frontend build failed." }
+    Pop-Location
+    & ".venv\Scripts\pyinstaller.exe" --noconfirm --clean "packaging\dalistener.spec"
+    if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed." }
+
+    $Archive = Join-Path $Root "dist\DaListener-$Version-windows-x64.zip"
+    $Stage = Join-Path $Root "build\package-stage"
+    if (Test-Path $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $Stage | Out-Null
+    Copy-Item "dist\DaListener\*" -Destination $Stage -Recurse -Force
+    # PyInstaller's on-disk frontend may sit under _internal; the portable app
+    # looks next to DaListener.exe first, so ship that copy at the top level.
+    Copy-Item "dist\DaListener\_internal\frontend" -Destination $Stage -Recurse -Force
+    Copy-Item "dist\DaListener\_internal\frontend\dist\*" -Destination (Join-Path $Stage 'frontend') -Recurse -Force
+    Copy-Item "dist\DaListener\_internal\licenses" -Destination $Stage -Recurse -Force
+    if (Test-Path $Archive) { Remove-Item -LiteralPath $Archive -Force }
+    Compress-Archive -Path (Join-Path $Stage '*') -DestinationPath $Archive -CompressionLevel Optimal
+    Write-Host "Created $Archive"
+}
+
+if (-not $Offline) { return }
+
+if (-not (Test-Path "dist\DaListener\DaListener.exe")) {
+    throw "No PyInstaller output in dist\DaListener. Build the application first (drop -SkipApplicationBuild)."
+}
+
 $Output = Join-Path $Root "dist\DaListener-$Version-windows-x64-full"
 $Assets = Join-Path $Output "offline-assets\LocalFallback"
 $DistRoot = [IO.Path]::GetFullPath((Join-Path $Root "dist"))
 $ResolvedOutput = [IO.Path]::GetFullPath($Output)
 if (-not $ResolvedOutput.StartsWith($DistRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
     throw "Refusing to replace an output directory outside the workspace dist directory."
-}
-
-Set-Location $Root
-if (-not $SkipApplicationBuild) {
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\build-release.ps1"
-    if ($LASTEXITCODE -ne 0) { throw "The DaListener application build failed." }
 }
 
 $Model = Get-ChildItem -LiteralPath $PreparedModels -Filter "*.gguf" -File -ErrorAction SilentlyContinue | Select-Object -First 1
