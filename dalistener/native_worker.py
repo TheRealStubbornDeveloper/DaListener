@@ -260,9 +260,10 @@ class Replies:
     @staticmethod
     def parse(answer, prompt):
         ask, text = Replies.split_reply(answer)
-        if not text or re.fullmatch(r"\W*abstain\W*", text, re.I):
+        abstain = not text or bool(re.fullmatch(r"\W*abstain\W*", text, re.I))
+        if abstain:
             text = f"I’d clarify “{prompt[:120]}” before committing. What can we verify first?"
-        return ask, text
+        return ask, text, abstain
 
     FOLLOW_MARKER = re.compile(r"(?i)^follow[\s\-]*up\s*:\s*(.*)$")
 
@@ -330,8 +331,9 @@ class Replies:
                     with self.lock:
                         if not self.current(seq):
                             continue
-                        ask, text = self.parse(answer, prompt)
+                        ask, text, abstain = self.parse(answer, prompt)
                         meta["ask"] = ask
+                        meta["abstain"] = abstain
                         if text != self.split_reply(answer)[1]:
                             emit("answer", "Needs confirmation.", follow_up="What would confirm this?",
                                  confidence=0., basis="General suggestion",

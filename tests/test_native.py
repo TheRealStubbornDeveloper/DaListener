@@ -340,8 +340,9 @@ def test_local_topic_words():
 def test_parse_recovery(raw):
     assert worker.Replies.parse(raw, "Ship?")[1] == \
         "I’d clarify “Ship?” before committing. What can we verify first?"
+    assert worker.Replies.parse(raw, "Ship?")[2] is True
     assert worker.Replies.parse("Ask: Ship?\nAbstain if unsure.", "Ship?") == \
-        ("Ship?", "Abstain if unsure.")
+        ("Ship?", "Abstain if unsure.", False)
 
 
 @pytest.mark.parametrize("chunks", [[], ["Ask: Ship?\nA", "BST", "AIN!"]])
