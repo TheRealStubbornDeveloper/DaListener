@@ -181,7 +181,7 @@ component Assistant inherits Rectangle {
                 Action { text: "›"; accessible-label: "Next answer"; clicked => { root.action("next"); } }
                 Rectangle { horizontal-stretch: 1; }
                 Action { text: "Copy"; clicked => { ans.select-all(); ans.copy(); } }
-                if !root.compact: Action { text: "Shorten"; enabled: root.live && root.mode != "Transcript only"; clicked => { root.action("Shorten"); } }
+                if !root.compact: Action { text: "Shorten"; enabled: root.live && root.mode != "Transcript only"; clicked => { root.action("Shorter"); } }
                 if !root.compact: Action { text: "Save"; enabled: root.live; clicked => { root.action("Bookmark"); } }
             }
         }

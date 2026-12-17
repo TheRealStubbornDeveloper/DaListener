@@ -192,7 +192,7 @@ impl App {
           "theme":w.get_theme().as_str(),"large":w.get_large(),"pinned":self.pop.get_pinned(),"shortcuts":w.get_shortcuts(),
           "confidence_threshold":w.get_threshold_index() as f64 / 20.,
           "capture_excluded":self.pop.get_capture_excluded(),
-          "overlay_opacity":self.pop.get_overlay_opacity(),
+          "overlay_opacity":w.get_overlay_opacity(),
           "source":self.source.clone()})
     }
     fn remember_overlay(&self) {
@@ -271,6 +271,7 @@ impl App {
             }
             self.pop.set_pinned(v["pinned"] != false);
             self.pop.set_capture_excluded(v["capture_excluded"] == true);
+            w.set_overlay_opacity(v["overlay_opacity"].as_f64().unwrap_or(1.0).clamp(0.85, 1.0) as f32);
             self.pop
                 .set_overlay_opacity(v["overlay_opacity"].as_f64().unwrap_or(1.0).clamp(0.85, 1.0) as f32);
         }
@@ -310,6 +311,8 @@ impl App {
         let threshold = w.get_threshold_index() as f64 / 20.;
         let byline = SharedString::from(answer_byline(&card, threshold).as_str());
         p.set_new_answers(self.cards.replies.len().saturating_sub(self.cards.index + 1) as i32);
+        p.set_overlay_opacity(w.get_overlay_opacity());
+        w.set_capture_excluded(p.get_capture_excluded());
         for win in [w, p] {
             win.set_insufficient(card.abstain);
             win.set_question(card.question.clone());
