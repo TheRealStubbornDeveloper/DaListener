@@ -703,14 +703,18 @@ def test_capture_and_history(tmp_path, monkeypatch):
 def test_server_autodiscovery_and_manual_override(monkeypatch):
     def get(url, **kwargs):
         assert url == DEFAULT_BASE + "/models"
-        assert not kwargs["trust_env"] and not kwargs["follow_redirects"] and not kwargs["headers"]
+        assert not kwargs["trust_env"] and not kwargs["follow_redirects"]
         return httpx.Response(200, request=httpx.Request("GET", url), json={"data": [{"id": "any-chat"}]})
     monkeypatch.setattr(httpx, "get", get)
     assert connect({}).model == "any-chat"
     monkeypatch.setattr(httpx, "get", lambda *a, **kw: pytest.fail("manual override must skip discovery"))
     assert connect({"base": DEFAULT_BASE + "/", "model": "custom"}).model == "custom"
-    with pytest.raises(ConfigurationError):
-        connect({"key": "never-send-this"})
+    # A key on the default base is allowed and sent as a Bearer token.
+    def get_with_key(url, **kwargs):
+        assert kwargs["headers"] == {"Authorization": "Bearer sk-ok"}
+        return httpx.Response(200, request=httpx.Request("GET", url), json={"data": [{"id": "any-chat"}]})
+    monkeypatch.setattr(httpx, "get", get_with_key)
+    assert connect({"key": "sk-ok"}).model == "any-chat"
 
 
 @pytest.mark.parametrize("base", ["http://example.test:8080/v1", "http://example.test:8081/v1",
@@ -1267,3 +1271,31 @@ def test_provider_allows_trusted_lan_hosts_over_http():
     # Other LAN hosts stay restricted to HTTPS.
     with pytest.raises(ConfigurationError):
         provider("http://other-pc:8080/v1")
+
+
+def test_api_key_allowed_on_default_base(monkeypatch):
+    seen = {}
+
+    def get(url, **kwargs):
+        seen.update(kwargs)
+        return httpx.Response(200, request=httpx.Request("GET", url),
+                              json={"data": [{"id": "m1"}]})
+
+    monkeypatch.setattr(httpx, "get", get)
+    backend = connect({"key": "sk-test"})
+    assert backend.model == "m1"
+    assert seen["headers"] == {"Authorization": "Bearer sk-test"}
+
+    # The key is sent on chat completions too, and a saved key is reused.
+    from contextlib import contextmanager
+
+    @contextmanager
+    def stream(method, url, **kwargs):
+        seen.clear()
+        seen.update(kwargs)
+        chunks = ['data: {"choices":[{"delta":{"content":"Hi"}}]}', "data: [DONE]"]
+        yield SimpleNamespace(raise_for_status=lambda: None, headers={}, iter_lines=lambda: chunks)
+
+    monkeypatch.setattr("httpx.stream", stream)
+    list(backend.complete([{"role": "user", "content": "Hi?"}], 10))
+    assert seen["headers"] == {"Authorization": "Bearer sk-test"}

@@ -42,8 +42,6 @@ class ChatCompletions:
     def connect(cls, base=DEFAULT_BASE, model="", key=""):
         base, _ = provider(base)
         model = model.strip()
-        if base == DEFAULT_BASE and key:
-            raise ConfigurationError("Leave the key blank for the HTTP server. Use HTTPS for credentials.")
         if not model:
             headers = {"Authorization": f"Bearer {key}"} if key else {}
             response = httpx.get(base + "/models", headers=headers, timeout=5,

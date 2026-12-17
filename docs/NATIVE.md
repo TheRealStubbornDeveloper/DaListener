@@ -24,7 +24,7 @@ Use Settings to disable all global shortcuts and restart to apply. A conflict le
 
 ## Processing
 
-**Server** is the default. Zoom playback, English Moonshine recognition, question detection, history and notes run on the Windows PC. The assistant sends the detected question (up to 1,200 characters) and up to 4,000 characters of recent conversation to the configured text endpoint. The default `http://127.0.0.1:8083/v1` is a local, keyless model server. No key is read or sent for that address.
+**Server** is the default. Zoom playback, English Moonshine recognition, question detection, history and notes run on the Windows PC. The assistant sends the detected question (up to 1,200 characters) and up to 4,000 characters of recent conversation to the configured text endpoint. The default `http://127.0.0.1:8083/v1` is a local model server; it works keyless, and an API key entered in Settings is sent as a Bearer token if provided.
 
 **Transcript only** keeps meeting content on this PC. It shows detected questions without requesting answers. If the server cannot be reached during discovery, local transcription remains available. Check the connection in Settings and restart the meeting to retry discovery. There is no fallback to a different provider.
 
