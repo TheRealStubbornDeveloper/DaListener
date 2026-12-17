@@ -1260,9 +1260,10 @@ def test_answer_failed_on_stream_exception(monkeypatch):
     assert not any(kind == "error" and "Answer failed" in text for kind, text, _ in events)
 
 
-def test_provider_allows_z440_over_http():
-    assert provider("http://z440:8080/v1")[0] == "http://z440:8080/v1"
-    assert provider("http://z440/v1")[0] == "http://z440/v1"
+def test_provider_allows_trusted_lan_hosts_over_http():
+    for host in ("z440", "basalt-3090"):
+        assert provider(f"http://{host}:8080/v1")[0] == f"http://{host}:8080/v1"
+        assert provider(f"http://{host}/v1")[0] == f"http://{host}/v1"
     # Other LAN hosts stay restricted to HTTPS.
     with pytest.raises(ConfigurationError):
         provider("http://other-pc:8080/v1")
