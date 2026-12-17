@@ -67,7 +67,7 @@ def history(root, request):
         emit("detail", text, note=item["note"], page=page, project=item.get("collection") or "")
         return
     rows = store.list(page == "Library", request.get("query", ""), "", "", None, None, request.get("offset", 0))
-    emit("list", page=page, more=rows["more"], items=[
+    emit("list", page=page, more=rows["more"], probe=bool(request.get("probe")), items=[
         [row["id"], (f'[{row["collection"]}] ' if row.get("collection") else "")
          + datetime.fromisoformat(row["started"]).astimezone().strftime("%b %d   %H:%M")
          + "     " + (row["title"] or row["source_name"]) + "     " + (row["preview"] or "")[:80]]

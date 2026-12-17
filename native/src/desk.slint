@@ -289,6 +289,7 @@ export component Desk inherits Window {
     in-out property <string> aux: "Transcript";
     in-out property <bool> show-privacy: false;
     in-out property <bool> show-diag: false;
+    in property <bool> zoom-source: false;
     callback action(string);
     title: overlay ? "DaListener  ·  Answers" : "DaListener";
     always-on-top: overlay && pinned;
@@ -341,7 +342,7 @@ export component Desk inherits Window {
                     VerticalLayout {
                         padding: 26px; spacing: 12px;
                         Label { text: "MEETING ASSISTANT"; color: Theme.text-secondary; font-size: 12px; letter-spacing: 1.5px; font-weight: 700; }
-                        Label { text: root.live ? "Meeting in progress" + (root.elapsed-text == "" ? "" : "  ·  " + root.elapsed-text) : root.zoom ? "Zoom audio detected" : "Ready — any playing application or all system audio"; color: Theme.text; font-size: 25px; font-weight: 650; }
+                        Label { text: root.live ? "Meeting in progress" + (root.elapsed-text == "" ? "" : "  ·  " + root.elapsed-text) : root.zoom-source ? "Zoom audio detected" : "Ready — any playing application or all system audio"; color: Theme.text; font-size: 25px; font-weight: 650; }
                         Label { text: "Only the chosen audio source is captured. The microphone stays off. Confirm everyone agrees before starting; meeting text is saved locally."; color: Theme.text-secondary; }
                         HorizontalLayout {
                             spacing: 10px;
@@ -506,7 +507,7 @@ export component Desk inherits Window {
                     if root.aux == "Transcript": VerticalLayout {
                         spacing: 4px;
                         vertical-stretch: 1;
-                        SpeechLog { speech: root.transcript; pin: root.scroll-rev; follow <=> root.follow-speech; zoom: root.zoom; min-height: 48px; vertical-stretch: 1; }
+                        SpeechLog { speech: root.transcript; pin: root.scroll-rev; follow <=> root.follow-speech; zoom: root.zoom-source; min-height: 48px; vertical-stretch: 1; }
                     }
                     if root.aux == "Context": TextEdit { read-only: true; text: root.context; min-height: 48px; vertical-stretch: 1; }
                     if root.aux == "Summary": VerticalLayout {
@@ -533,7 +534,6 @@ export component Desk inherits Window {
                 if root.records.length == 0: Label { text: root.page == "Meetings" ? "No matching meetings." : root.page == "Inbox" ? "No captured items yet." : "No retained captures."; }
                 ListView {
                     min-height: 85px;
-                    vertical-stretch: 0;
                     for row[i] in root.records: Rectangle {
                         height: 38px; border-radius: 6px;
                         background: root.selected == i ? Theme.accent-surface : hit.has-hover ? #8597b326 : transparent;

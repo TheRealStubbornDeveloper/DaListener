@@ -51,6 +51,15 @@ fn source_index(sources: &[Value], wanted: &Value) -> i32 {
         .position(|item| same_source(item, wanted))
         .unwrap_or(0) as i32
 }
+fn clock(ms: u64) -> String {
+    let s = ms / 1000;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
+    } else {
+        format!("{:02}:{:02}", s / 60, s % 60)
+    }
+}
+
 fn elapsed(ms: u64) -> String {
     format!("{:02}:{:02}", ms / 60000, ms / 1000 % 60)
 }
@@ -296,6 +305,7 @@ impl App {
     }
     fn sync(&self) {
         let (w, p) = (&self.main, &self.pop);
+        w.set_zoom_source(self.source_is_zoom());
         p.set_theme(w.get_theme());
         p.set_large(w.get_large());
         p.set_busy(w.get_busy());
@@ -558,7 +568,14 @@ impl App {
 
     fn refresh_inbox(&mut self) {
         let req = json!({"cmd":"history","page":"Inbox","query":"","offset":0,"probe":true});
-        worker::start(req, |_event| {});
+        worker::start(req, move |event| {
+            let _ = slint::invoke_from_event_loop(move || update(|app| app.event(event)));
+        });
+    }
+
+    fn source_is_zoom(&self) -> bool {
+        self.source["kind"].as_str() == Some("auto")
+            || self.source["name"].as_str().unwrap_or("").contains("Zoom")
     }
 
     fn event(&mut self, v: Value) {
@@ -743,16 +760,16 @@ fn main() -> Result<(), slint::PlatformError> {
             let _ = slint::invoke_from_event_loop(move || dispatch(action));
         });
     }
-    let clock = slint::Timer::default();
+    let tick = slint::Timer::default();
     let weak = w.as_weak();
-    clock.start(
+    tick.start(
         slint::TimerMode::Repeated,
         Duration::from_secs(1),
         move || {
             let live_start = APP.with(|cell| cell.borrow().as_ref().and_then(|a| a.live_start));
             if let Some(w) = weak.upgrade() {
                 if let Some(t) = live_start {
-                    w.set_elapsed_text(elapsed(t.elapsed().as_millis() as u64).into());
+                    w.set_elapsed_text(clock(t.elapsed().as_millis() as u64).into());
                 } else if w.get_elapsed_text() != "" {
                     w.set_elapsed_text("".into());
                 }
@@ -805,6 +822,12 @@ fn main() -> Result<(), slint::PlatformError> {
             }));
             slint::Timer::single_shot(Duration::from_millis(1000), || update(|app| {
                 app.event(json!({"kind":"live","text":"Zoom (auto)"}));
+            }));
+            slint::Timer::single_shot(Duration::from_millis(4500), || update(|app| {
+                app.event(json!({"kind":"list","page":"Inbox","more":false,"items":[
+                    ["1","Dec 18   09:12     Standup     discussed the release plan"],
+                    ["2","Dec 17   16:40     Design review     spacing and density"],
+                    ["3","Dec 16   11:05     1:1     career growth"]]}));
             }));
             for (n, page) in ["Home", "Settings", "Live", "Answers", "Inbox"]
                 .into_iter()
