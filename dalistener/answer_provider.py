@@ -26,8 +26,9 @@ def provider(base: str) -> tuple[str, str]:
     if (not parsed.hostname or parsed.username is not None or any(c in base for c in "\\?#")
             or any(c.isspace() for c in base)
             or not (base == DEFAULT_BASE or parsed.scheme == "https" or
-                    parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1", "localhost"})):
-        raise ConfigurationError("Use HTTPS or a loopback URL.")
+                    parsed.scheme == "http" and parsed.hostname in
+                    {"127.0.0.1", "::1", "localhost", "z440"})):
+        raise ConfigurationError("Use HTTPS, a loopback URL, or the z440 host.")
     return base, "DaListener/Assistant/" + hashlib.sha256(base.encode()).hexdigest()
 
 
