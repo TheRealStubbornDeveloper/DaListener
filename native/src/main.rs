@@ -192,6 +192,13 @@ fn count_update(revision: u64, current: u64, event: &Value) -> Option<i64> {
         _ => None,
     }
 }
+/// Decide how a transcript "line" event applies to the list: replace the
+/// pending draft row or append a new one, plus the draft state afterwards.
+/// Consecutive DRAFT revisions must replace (not append) so the live
+/// transcript doesn't accumulate one cumulative row per streaming revision.
+fn apply_line(has_draft: bool, final_: bool) -> (bool, bool) {
+    (has_draft, !final_)
+}
 fn page_backtrack(page: &str, offset: i32, items: usize) -> bool {
     page == "Inbox" && offset > 0 && items == 0
 }
@@ -956,7 +963,8 @@ impl App {
             }
             "line" => {
                 let row = timestamped(&v);
-                if v["final"] == true && self.has_draft {
+                let (replace, draft) = apply_line(self.has_draft, v["final"] == true);
+                if replace {
                     let count = self.lines.row_count();
                     if count > 0 {
                         self.lines.set_row_data(count - 1, row.into());
@@ -964,7 +972,7 @@ impl App {
                 } else {
                     self.lines.push(row.into());
                 }
-                self.has_draft = v["final"] != true;
+                self.has_draft = draft;
                 for win in [&self.main, &self.pop] {
                     win.set_scroll_rev(win.get_scroll_rev() + 1);
                 }
@@ -1280,6 +1288,16 @@ mod tests {
         assert!(!valid_base("https://user@example.invalid/v1?key=example"));
         assert!(!valid_base("https://example.invalid/v1#frag"));
         assert!(!valid_base("https://example.invalid/v1@x"));
+    }
+    #[test]
+    fn consecutive_drafts_replace_not_append() {
+        // (replace_last_row?, has_draft_after). The engine streams many DRAFT
+        // revisions per utterance; each must replace the pending row, not append
+        // a cumulative one. Only a final clears the draft.
+        assert_eq!(apply_line(false, false), (false, true));  // first draft appends
+        assert_eq!(apply_line(true, false), (true, true));    // next draft replaces
+        assert_eq!(apply_line(true, true), (true, false));    // final replaces, clears
+        assert_eq!(apply_line(false, true), (false, false));  // final-only appends
     }
     #[test]
     fn overlay_geometry_migration_uses_sixth_element_only_when_unsaved() {
