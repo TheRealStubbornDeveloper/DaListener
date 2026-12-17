@@ -1,4 +1,4 @@
-import { Button, ComboBox, LineEdit, CheckBox, TextEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
+import { Button, ComboBox, LineEdit, CheckBox, TextEdit, ListView, ScrollView, Slider, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 component Label inherits Text {
@@ -87,6 +87,118 @@ component Action inherits Rectangle {
     }
 }
 
+component Assistant inherits Rectangle {
+    in property <bool> live;
+    in property <bool> paused;
+    in property <bool> busy;
+    in property <bool> large;
+    in property <string> mode;
+    in property <string> question;
+    in property <string> answer;
+    in property <string> byline;
+    in property <string> gap;
+    in property <string> counter;
+    in property <int> new-answers;
+    in property <bool> compact;
+    in property <bool> collapsed;
+    in property <bool> pinned;
+    in property <bool> capture-excluded;
+    in property <bool> insufficient;
+    in property <[string]> transcript;
+    callback action(string);
+
+    property <bool> more-open: false;
+    property <bool> show-transcript: false;
+    property <bool> show-details: false;
+
+    background: Theme.elevated;
+    border-radius: Theme.r-lg;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    if root.collapsed: HorizontalLayout {
+        padding: Theme.sp-2;
+        spacing: Theme.sp-2;
+        Kicker { text: root.paused ? "Paused" : root.live ? "Listening" : "Standby"; color: root.live && !root.paused ? Theme.success : Theme.text-secondary; }
+        if root.new-answers > 0: Kicker { text: root.new-answers + " new"; color: Theme.accent; }
+        Rectangle { horizontal-stretch: 1; }
+        Action { text: root.paused ? "Resume" : "Pause"; enabled: root.live; clicked => { root.action("pause"); } }
+        Action { text: "▴"; accessible-label: "Expand"; clicked => { root.action("collapse"); } }
+    }
+
+    if !root.collapsed: VerticalLayout {
+        padding: Theme.sp-4;
+        spacing: Theme.sp-2;
+
+        HorizontalLayout {
+            spacing: Theme.sp-2;
+            Kicker { text: root.paused ? "Paused" : root.live ? (root.mode == "Transcript only" ? "Listening · Transcript only" : "Listening") : "Standby"; color: root.live && !root.paused ? Theme.success : Theme.text-secondary; }
+            Rectangle { horizontal-stretch: 1; }
+            if root.new-answers > 0: Action { text: root.new-answers + " new"; clicked => { root.action("latest"); } }
+            Action { text: root.compact ? "Expand" : "Compact"; clicked => { root.action("compact"); } }
+            Action { text: "−"; accessible-label: "Collapse"; clicked => { root.action("collapse"); } }
+            Action { text: "···"; accessible-label: "More"; clicked => { root.more-open = !root.more-open; } }
+        }
+        if root.more-open: VerticalLayout {
+            spacing: Theme.sp-1;
+            CheckBox { text: "Pin on top"; checked: root.pinned; toggled => { root.action("pin"); } }
+            CheckBox { text: "Hide from screen capture"; checked: root.capture-excluded; toggled => { root.action("capture-exclude"); } }
+            Action { text: "End meeting"; enabled: root.busy; clicked => { root.action("stop"); } }
+            Label { text: "The assistant may be visible when you share your entire screen. Share a specific application window to keep it outside the shared content."; color: Theme.text-secondary; font-size: Theme.t-caption; wrap: word-wrap; }
+        }
+
+        if root.insufficient && root.mode != "Transcript only": VerticalLayout {
+            spacing: Theme.sp-2;
+            vertical-stretch: 1;
+            Label { text: "Not enough context"; font-size: Theme.t-heading; font-weight: 600; }
+            Label { text: "The conversation hasn't established enough information to answer this reliably."; color: Theme.text-secondary; wrap: word-wrap; }
+            Action { text: "Ask a clarifying question"; clicked => { root.action("clarify"); } }
+        }
+        if !root.insufficient && root.mode != "Transcript only" && root.live && root.question == "": VerticalLayout {
+            spacing: Theme.sp-2;
+            vertical-stretch: 1;
+            Label { text: "Waiting for a question"; font-size: Theme.t-heading; font-weight: 600; }
+            Label { text: "Suggestions will appear when a question or request is detected."; color: Theme.text-secondary; wrap: word-wrap; }
+        }
+        if !root.insufficient && root.mode != "Transcript only" && root.live && root.question != "" && root.answer == "": VerticalLayout {
+            spacing: Theme.sp-2;
+            Label { text: root.question; font-size: Theme.t-question; font-weight: 600; wrap: word-wrap; }
+            Label { text: "Preparing a suggestion…"; color: Theme.text-secondary; }
+        }
+        if root.answer != "" && !root.insufficient: VerticalLayout {
+            spacing: Theme.sp-2;
+            vertical-stretch: 1;
+            if root.compact: Label { text: root.question; font-size: Theme.t-body; wrap: no-wrap; overflow: elide; }
+            if !root.compact: Label { text: root.question; font-size: Theme.t-question; font-weight: 600; wrap: word-wrap; max-height: 48px; overflow: elide; }
+            ans := TextEdit { read-only: true; text: root.answer; font-size: root.large ? Theme.t-answer-large : Theme.t-answer; vertical-stretch: 1; }
+            if root.gap != "": Label { text: "Limited supporting context"; color: Theme.warning; font-size: Theme.t-caption; }
+            if root.byline != "": Label { text: root.byline; color: Theme.text-secondary; font-size: Theme.t-caption; wrap: word-wrap; max-height: root.show-details ? 200px : 34px; overflow: elide; }
+            if root.gap != "": Action { text: root.show-details ? "Hide supporting details" : "View supporting details"; clicked => { root.show-details = !root.show-details; } }
+            HorizontalLayout {
+                spacing: Theme.sp-1;
+                Action { text: "‹"; accessible-label: "Previous answer"; clicked => { root.action("prev"); } }
+                Label { text: root.counter; color: Theme.text-secondary; font-size: Theme.t-caption; }
+                Action { text: "›"; accessible-label: "Next answer"; clicked => { root.action("next"); } }
+                Rectangle { horizontal-stretch: 1; }
+                Action { text: "Copy"; clicked => { ans.select-all(); ans.copy(); } }
+                if !root.compact: Action { text: "Shorten"; enabled: root.live && root.mode != "Transcript only"; clicked => { root.action("Shorten"); } }
+                if !root.compact: Action { text: "Save"; enabled: root.live; clicked => { root.action("Bookmark"); } }
+            }
+        }
+        if root.mode == "Transcript only" && root.question != "" && root.answer == "": VerticalLayout {
+            spacing: Theme.sp-2;
+            vertical-stretch: 1;
+            Label { text: root.question; font-size: Theme.t-question; font-weight: 600; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+                Action { text: "Show transcript"; clicked => { root.show-transcript = !root.show-transcript; } }
+            }
+            if root.show-transcript: SpeechLog { speech: root.transcript; pin: 0; vertical-stretch: 1; }
+        }
+
+    }
+}
+
 export component Desk inherits Window {
     in property <bool> overlay;
     in-out property <string> page: "Home";
@@ -137,6 +249,10 @@ export component Desk inherits Window {
     in-out property <string> through;
     in-out property <string> topics;
     in-out property <int> threshold-index: 12;
+    in-out property <int> new-answers: 0;
+    in-out property <bool> insufficient: false;
+    in-out property <bool> capture-excluded: false;
+    in-out property <float> overlay-opacity: 1;
     in-out property <string> search;
     in-out property <bool> more;
     in-out property <int> offset;
@@ -148,6 +264,7 @@ export component Desk inherits Window {
     min-width: overlay ? 360px : 760px;
     min-height: overlay ? (collapsed ? 68px : compact ? 220px : 320px) : 540px;
     background: Theme.bg;
+    opacity: overlay ? overlay-opacity : 1.0;
     in-out property <string> theme: "System";
     changed theme => { Palette.color-scheme = theme == "Dark" ? ColorScheme.dark : theme == "Light" ? ColorScheme.light : ColorScheme.unknown; }
     default-font-size: 14px;
@@ -272,6 +389,12 @@ export component Desk inherits Window {
                     CheckBox { text: "Larger answers"; checked <=> root.large; }
                     ComboBox { model: ["System", "Light", "Dark"]; current-value <=> root.theme; }
                 }
+                CheckBox { text: "Hide assistant from screen capture"; checked: root.capture-excluded; toggled => { root.action("capture-exclude"); } }
+                HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    Label { text: "Assistant opacity"; color: Theme.text-secondary; }
+                    Slider { minimum: 85; maximum: 100; value: root.overlay-opacity * 100; changed(v) => { root.overlay-opacity = v / 100; } }
+                }
                 CheckBox { text: "Global shortcuts (restart to apply)"; checked <=> root.shortcuts; }
                 Label { text: "Ctrl + Alt + Space   Assistant     ·     Ctrl + Alt + A   Answer     ·     Ctrl + Alt + P   Pause"; }
                 Rectangle { vertical-stretch: 1; }
@@ -281,25 +404,28 @@ export component Desk inherits Window {
                     Action { primary: true; text: "Save preferences"; clicked => { root.action("save"); } }
                 }
             }
-            if root.collapsed: HorizontalLayout {
-                spacing: 6px;
-                Kicker { text: root.paused ? "PAUSED" : root.live ? "●  ZOOM" : "STANDBY"; color: root.live && !root.paused ? Theme.success : Theme.text-secondary; }
-                Action { text: root.paused ? "Resume" : "Pause"; enabled: root.live; clicked => { root.action("pause"); } }
-                Action { text: "Expand"; clicked => { root.action("collapse"); } }
-                Action { text: "End"; enabled: root.busy; clicked => { root.action("stop"); } }
+            if root.overlay: Assistant {
+                live: root.live;
+                paused: root.paused;
+                busy: root.busy;
+                large: root.large;
+                mode: root.mode;
+                question: root.question;
+                answer: root.answer;
+                byline: root.byline;
+                gap: root.gap;
+                counter: root.counter;
+                new-answers: root.new-answers;
+                compact: root.compact;
+                collapsed: root.collapsed;
+                pinned: root.pinned;
+                capture-excluded: root.capture-excluded;
+                insufficient: root.insufficient;
+                transcript: root.transcript;
+                action(text) => { root.action(text); }
             }
-            if !root.collapsed && (root.overlay || root.page == "Live"): VerticalLayout {
-                spacing: root.compact ? 2px : root.overlay ? 5px : 4px;
-                if root.overlay: HorizontalLayout {
-                    spacing: 6px;
-                    Kicker { text: root.paused ? "PAUSED" : root.live ? "●  LIVE" : "STANDBY"; color: root.live && !root.paused ? Theme.success : Theme.text-secondary; }
-                    if root.live && !root.follow-speech: Action { text: "Jump to live"; clicked => { root.follow-speech = true; root.scroll-rev += 1; } }
-                    Rectangle { horizontal-stretch: 1; }
-                    CheckBox { text: "Pin"; checked <=> root.pinned; }
-                    Action { text: "Collapse"; clicked => { root.action("collapse"); } }
-                    Action { text: root.compact ? "Expand" : "Compact"; clicked => { root.action("compact"); } }
-                }
-                if root.overlay && root.topic != "": Kicker { text: "Topic  ·  " + root.topic; wrap: no-wrap; overflow: elide; }
+            if !root.collapsed && !root.overlay && root.page == "Live": VerticalLayout {
+                spacing: 4px;
                 Label { text: root.question == "" ? "Waiting for a question…" : root.question; font-size: root.compact ? Theme.t-body : Theme.t-question; font-weight: 650; max-height: root.compact ? 19px : 48px; overflow: elide; }
                 if !root.compact && root.understanding != "": Label { text: "Understood as: " + root.understanding; font-size: 13px; wrap: no-wrap; overflow: elide; }
                 if root.byline != "": Label { text: root.byline; font-size: 12px; font-weight: 600; max-height: 34px; overflow: elide; }
@@ -319,20 +445,16 @@ export component Desk inherits Window {
                     spacing: 5px;
                     for item in ["Explain","Example","Technical","Clarify","Bookmark"]: Button { text: item; enabled: root.live; clicked => { root.action(item); } }
                 }
-                if root.overlay && !root.compact: Kicker { text: "Transcript"; }
-                if root.overlay && !root.compact: SpeechLog { speech: root.transcript; pin: root.scroll-rev; follow <=> root.follow-speech; min-height: 48px; vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 6px;
-                    if !root.overlay: LineEdit {
+                    LineEdit {
                         text <=> root.question-input;
                         placeholder-text: "Type a question or leave blank to infer";
                         enabled: root.live && root.mode != "Transcript only";
                         accepted => { root.action("ask"); }
                     }
-                    if !root.overlay: Action { primary: true; text: "What next?"; enabled: root.live && root.mode != "Transcript only"; clicked => { root.action("ask"); } }
-                    if root.overlay: Action { primary: true; text: "What next?"; enabled: root.live; clicked => { root.action("infer"); } }
+                    Action { primary: true; text: "What next?"; enabled: root.live && root.mode != "Transcript only"; clicked => { root.action("ask"); } }
                     Action { text: root.paused ? "Resume" : "Pause"; enabled: root.live; clicked => { root.action("pause"); } }
-                    if root.overlay: Action { text: "End"; enabled: root.busy; clicked => { root.action("stop"); } }
                 }
                 if !root.overlay: HorizontalLayout {
                     spacing: 14px;
@@ -387,7 +509,7 @@ export component Desk inherits Window {
                     Action { text: root.page == "Meetings" ? "Save notes & project" : "Save notes"; enabled: root.selected >= 0 && root.detail-ready; clicked => { root.action("note"); } }
                 }
             }
-            if !root.compact && !root.collapsed && (root.overlay || !root.live || root.message != root.provider): Label { text: root.message; font-size: 13px; max-height: 44px; overflow: elide; }
+            if !root.overlay && !root.compact && !root.collapsed && (!root.live || root.message != root.provider): Label { text: root.message; font-size: 13px; max-height: 44px; overflow: elide; }
         }
     }
 }

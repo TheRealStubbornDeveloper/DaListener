@@ -16,6 +16,12 @@ pub fn on_screen(x: i32, y: i32) -> bool {
     unsafe { !MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL).is_null() }
 }
 
+// WDA_EXCLUDEFROMCAPTURE keeps the window visible on screen but absent from
+// screen captures; WDA_NONE restores normal capture behavior.
+pub fn set_capture_excluded(hwnd: *mut core::ffi::c_void, excluded: bool) {
+    unsafe { SetWindowDisplayAffinity(hwnd, if excluded { 0x11 } else { 0x00 }) };
+}
+
 pub fn hardware() -> String {
     unsafe {
         let mut ram = MEMORYSTATUSEX::default();

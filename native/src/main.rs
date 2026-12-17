@@ -2,6 +2,7 @@
 mod windows;
 mod worker;
 
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
@@ -80,6 +81,7 @@ struct Card {
     source: SharedString,
     gap: SharedString,
     confidence: Option<f64>,
+    abstain: bool,
 }
 impl Card {
     fn tentative(&self, threshold: f64) -> bool {
@@ -96,6 +98,14 @@ impl Card {
         }
     }
 }
+fn apply_capture_exclusion(p: &Desk) {
+    if let Ok(handle) = p.window().window_handle().window_handle() {
+        if let RawWindowHandle::Win32(w) = handle.as_raw() {
+            windows::set_capture_excluded(w.hwnd.get() as *mut core::ffi::c_void, p.get_capture_excluded());
+        }
+    }
+}
+
 fn answer_byline(card: &Card, threshold: f64) -> String {
     if card.question.is_empty() {
         return String::new();
@@ -151,6 +161,7 @@ impl Cards {
             card.source = text(&v["source"]);
             card.basis = text(&v["basis"]);
             card.gap = text(&v["gap"]);
+            card.abstain = v["abstain"] == true;
         }
     }
     fn current(&self) -> Card {
@@ -180,6 +191,8 @@ impl App {
           "style":w.get_style().as_str(),"strict":w.get_strict(),"names":w.get_names().as_str(),
           "theme":w.get_theme().as_str(),"large":w.get_large(),"pinned":self.pop.get_pinned(),"shortcuts":w.get_shortcuts(),
           "confidence_threshold":w.get_threshold_index() as f64 / 20.,
+          "capture_excluded":self.pop.get_capture_excluded(),
+          "overlay_opacity":self.pop.get_overlay_opacity(),
           "source":self.source.clone()})
     }
     fn remember_overlay(&self) {
@@ -257,6 +270,9 @@ impl App {
                 w.set_names(names.into());
             }
             self.pop.set_pinned(v["pinned"] != false);
+            self.pop.set_capture_excluded(v["capture_excluded"] == true);
+            self.pop
+                .set_overlay_opacity(v["overlay_opacity"].as_f64().unwrap_or(1.0).clamp(0.85, 1.0) as f32);
         }
         self.source = saved_source;
         if let Ok([x, y, width, height, compact, pin]) = serde_json::from_slice::<[i32; 6]>(
@@ -269,11 +285,12 @@ impl App {
                     .window()
                     .set_position(slint::PhysicalPosition::new(x, y));
                 self.pop.window().set_size(slint::PhysicalSize::new(
-                    width.clamp(448, 3000) as u32,
-                    height.clamp(if compact != 0 { 275 } else { 480 }, 2500) as u32,
+                    width.clamp(360, 3000) as u32,
+                    height.clamp(if compact != 0 { 220 } else { 320 }, 2500) as u32,
                 ));
             }
         }
+        apply_capture_exclusion(&self.pop);
     }
     fn sync(&self) {
         let (w, p) = (&self.main, &self.pop);
@@ -292,7 +309,9 @@ impl App {
         let card = self.cards.current();
         let threshold = w.get_threshold_index() as f64 / 20.;
         let byline = SharedString::from(answer_byline(&card, threshold).as_str());
+        p.set_new_answers(self.cards.replies.len().saturating_sub(self.cards.index + 1) as i32);
         for win in [w, p] {
+            win.set_insufficient(card.abstain);
             win.set_question(card.question.clone());
             win.set_answer(card.rendered().into());
             win.set_understanding(card.ask.clone());
@@ -448,23 +467,40 @@ impl App {
             }
             "toggle" | "pop" => {
                 let _ = self.pop.show();
+                apply_capture_exclusion(&self.pop);
+            }
+            "latest" => {
+                self.cards.index = self.cards.replies.len().saturating_sub(1);
+            }
+            "clarify" => {
+                w.set_page("Live".into());
+                let _ = w.show();
+            }
+            "pin" => {
+                self.pop.set_pinned(!self.pop.get_pinned());
+                self.persist();
+            }
+            "capture-exclude" => {
+                self.pop.set_capture_excluded(!self.pop.get_capture_excluded());
+                self.persist();
+                apply_capture_exclusion(&self.pop);
             }
             "collapse" => {
                 self.pop.set_collapsed(!self.pop.get_collapsed());
                 let h = if self.pop.get_collapsed() {
-                    80.
+                    72.
                 } else if self.pop.get_compact() {
-                    275.
+                    240.
                 } else {
-                    550.
+                    340.
                 };
-                self.pop.window().set_size(slint::LogicalSize::new(490., h));
+                self.pop.window().set_size(slint::LogicalSize::new(420., h));
             }
             "compact" => {
                 self.pop.set_compact(!self.pop.get_compact());
                 self.pop.window().set_size(slint::LogicalSize::new(
-                    490.,
-                    if self.pop.get_compact() { 275. } else { 550. },
+                    420.,
+                    if self.pop.get_compact() { 240. } else { 340. },
                 ));
             }
             "stop" => {
@@ -597,9 +633,6 @@ impl App {
                     question: s,
                     ..Card::default()
                 });
-                if self.pop.get_collapsed() {
-                    self.action("collapse");
-                }
             }
             "answer" => self.cards.answer(&v),
             "done" => {
@@ -623,6 +656,20 @@ impl App {
             _ => {}
         }
         self.sync();
+    }
+}
+
+fn write_snapshot(desk: &Desk, name: &str) {
+    if let Ok(pixels) = desk.window().take_snapshot() {
+        let path = prefs().with_file_name(format!("{name}.png"));
+        if let Ok(file) = std::fs::File::create(path) {
+            let mut enc = png::Encoder::new(file, pixels.width(), pixels.height());
+            enc.set_color(png::ColorType::Rgba);
+            enc.write_header()
+                .unwrap()
+                .write_image_data(pixels.as_bytes())
+                .unwrap();
+        }
     }
 }
 
@@ -735,23 +782,27 @@ fn main() -> Result<(), slint::PlatformError> {
                         } else {
                             &app.main
                         };
-                        if let Ok(pixels) = desk.window().take_snapshot() {
-                            let path = prefs().with_file_name(format!("{page}.png"));
-                            if let Ok(file) = std::fs::File::create(path) {
-                                let mut enc =
-                                    png::Encoder::new(file, pixels.width(), pixels.height());
-                                enc.set_color(png::ColorType::Rgba);
-                                enc.write_header()
-                                    .unwrap()
-                                    .write_image_data(pixels.as_bytes())
-                                    .unwrap();
-                            }
-                        }
+                        write_snapshot(desk, page);
                     })
                 });
             }
+            slint::Timer::single_shot(Duration::from_millis(4000), || update(|app| {
+                app.event(json!({"kind":"question","generation":2,"text":"How should we scale this service?"}));
+                app.event(json!({"kind":"answer","generation":2,"text":"Start by measuring where requests slow down.","abstain":true}));
+            }));
+            slint::Timer::single_shot(Duration::from_millis(4600), || {
+                update(|app| write_snapshot(&app.pop, "AnswersInsufficient"));
+            });
+            slint::Timer::single_shot(Duration::from_millis(5200), || update(|app| {
+                app.event(json!({"kind":"question","generation":3,"text":"And the cache?"}));
+                app.event(json!({"kind":"answer","generation":3,"text":"Cache frequent reads and queue background work.","confidence":0.8,"basis":"This meeting"}));
+                app.action("compact");
+            }));
+            slint::Timer::single_shot(Duration::from_millis(5900), || {
+                update(|app| write_snapshot(&app.pop, "AnswersCompact"));
+            });
         }
-        slint::Timer::single_shot(Duration::from_secs(9), || {
+        slint::Timer::single_shot(Duration::from_millis(7000), || {
             let _ = slint::quit_event_loop();
         });
     }
