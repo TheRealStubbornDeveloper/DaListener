@@ -22,4 +22,5 @@ frontend/dist/
 *.tsbuildinfo
 native/target/
 buildverify/
+buildverify-py/
 .superpowers/

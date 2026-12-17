@@ -312,7 +312,7 @@ All application endpoints require the authenticated local dashboard session.
 | `GET /api/v1/meetings/{id}/transcript` | Stored revisions for one meeting |
 | `GET /api/v1/meetings/{id}/notes` | Last persisted meeting-intelligence result |
 | `POST /api/v1/meetings/{id}/summarize` | Generate grounded notes immediately |
-| `GET /api/v1/meetings/{id}/ask` | Ask a transcript-grounded question |
+| `POST /api/v1/meetings/{id}/ask` | Ask a transcript-grounded question |
 
 ### Repository layout
 
@@ -370,7 +370,7 @@ chmod +x ./build-release-macos.sh
 ./build-release-macos.sh
 ```
 
-The script builds `dist/DaListener.app` and `dist/DaListener-0.3.0a2-macos-universal.dmg`, verifies both Apple Silicon and Intel slices, and writes a checksum. It uses ad-hoc signing unless `APPLE_CODESIGN_IDENTITY` is set. Set the `APPLE_NOTARY_*` variables to notarize with an App Store Connect key.
+The script builds `dist/DaListener.app` and `dist/DaListener-0.3.0-alpha.2-macos-universal.dmg`, verifies both Apple Silicon and Intel slices, and writes a checksum. It uses ad-hoc signing unless `APPLE_CODESIGN_IDENTITY` is set. Set the `APPLE_NOTARY_*` variables to notarize with an App Store Connect key.
 
 ## File locations
 
@@ -380,7 +380,7 @@ The script builds `dist/DaListener.app` and `dist/DaListener-0.3.0a2-macos-unive
 | Native MSI | `dist\DaListener-Native-0.1.1-windows-x64.msi` | — |
 | Native assistant database | `%LOCALAPPDATA%\DaListener\DaListener\assistant.db` | — |
 | Dashboard portable executable | `dist\DaListener\DaListener.exe` | — |
-| Dashboard MSI / DMG | `dist\DaListener-0.3.0a2-windows-x64.msi` | `dist/DaListener-0.3.0a2-macos-universal.dmg` |
+| Dashboard MSI / DMG | `dist\DaListener-0.3.0a2-windows-x64.msi` | `dist/DaListener-0.3.0-alpha.2-macos-universal.dmg` |
 | Timestamped transcripts | `%LOCALAPPDATA%\DaListener\DaListener\Transcripts` | `~/Library/Application Support/DaListener/Transcripts` |
 | Recovery database | `%LOCALAPPDATA%\DaListener\DaListener\sessions.db` | `~/Library/Application Support/DaListener/sessions.db` |
 | Local fallback models and calibration | `%LOCALAPPDATA%\DaListener\DaListener\Models\LocalFallback` | `~/Library/Application Support/DaListener/Models/LocalFallback` |
