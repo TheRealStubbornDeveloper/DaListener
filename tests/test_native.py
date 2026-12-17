@@ -120,6 +120,8 @@ class FakeSourceBase:
 
 
 def test_capture_switches_source_without_restarting(monkeypatch, tmp_path):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text, data)))
     readers = []
     class FakeSource(FakeSourceBase):
         def __init__(self, identity, name, reader):
@@ -138,10 +140,15 @@ def test_capture_switches_source_without_restarting(monkeypatch, tmp_path):
 
     async def run():
         task = asyncio.create_task(meeting.capture())
-        while not readers:
+        # Wait for the first live event so the initial open is fully published.
+        for _ in range(300):
+            if any(kind == "live" for kind, _, _ in events):
+                break
             await asyncio.sleep(.01)
         meeting.change_source({"kind": "app", "id": "b"})
-        while len(meeting.store.updates) < 2:
+        for _ in range(300):
+            if len(meeting.store.updates) >= 2:
+                break
             await asyncio.sleep(.01)
         meeting.stop.set()
         await asyncio.wait_for(task, 2)
@@ -210,21 +217,21 @@ def test_closed_app_target_reports_and_keeps_meeting(monkeypatch, tmp_path):
 def test_source_command_switches_and_rejects_unknown(monkeypatch, tmp_path):
     events = []
     monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text, data)))
-    monkeypatch.setattr(worker, "resolve_source", lambda source: ("Chrome", lambda *a: None)
-                        if source.get("id") == "b2" else None)
     meeting = worker.Meeting(tmp_path, {"mode": "Transcript only"})
     meeting.commands_in = [
         {"cmd": "sources"},
-        {"cmd": "source", "source": {"kind": "app", "id": "b2", "name": "Chrome"}},
-        {"cmd": "source", "source": {"kind": "app", "id": "zz"}},
+        {"cmd": "source", "source": {"kind": "app", "id": "b2", "name": "Chrome"}, "seq": 1},
+        {"cmd": "source", "source": {"kind": "bogus"}},
         {"cmd": "stop"},
     ]
     meeting.commands()
     kinds = [(kind, text) for kind, text, _ in events]
     assert kinds[0][0] == "sources" and kinds[0][1] == ""
-    assert ("status", "Switching audio…") in kinds
-    assert ("status", "That application is not playing audio.") in kinds
+    # commands registers the request; an unknown kind is rejected without opening.
     assert meeting.source == {"kind": "app", "id": "b2", "name": "Chrome"}
+    assert meeting.source_seq == 1
+    assert ("status", "Unknown audio source.") in kinds
+    assert not [event for event in events if event[1] in ("Switching audio…", "That application is not playing audio.")]
 
 
 def test_sources_command_lists_items(monkeypatch, tmp_path):
@@ -235,7 +242,18 @@ def test_sources_command_lists_items(monkeypatch, tmp_path):
     meeting = worker.Meeting(tmp_path, {"mode": "Transcript only"})
     meeting.commands_in = [{"cmd": "sources"}, {"cmd": "stop"}]
     meeting.commands()
-    assert events[0] == ("sources", "", {"items": [{"kind": "auto", "id": "", "pid": 0, "name": "Zoom (auto)"}]})
+    assert events[0] == ("sources", "", {"items": [{"kind": "auto", "id": "", "pid": 0, "name": "Zoom (auto)"}],
+                                         "zoom_ready": False})
+
+
+def test_zoom_ready_counts_single_active_zoom():
+    assert worker.zoom_ready([{"kind": "auto", "name": "Zoom (auto)"},
+                              {"kind": "app", "name": "Zoom"}]) is True
+    assert worker.zoom_ready([{"kind": "app", "name": "zoom · 11"}]) is True
+    assert worker.zoom_ready([{"kind": "app", "name": "Zoom · 11"},
+                              {"kind": "app", "name": "Zoom · 12"}]) is False
+    assert worker.zoom_ready([{"kind": "app", "name": "Chrome"}]) is False
+    assert worker.zoom_ready([]) is False
 
 
 def test_chat_injects_library_only_when_given():
@@ -517,17 +535,35 @@ def test_pause_during_open_does_not_emit_live(monkeypatch, tmp_path):
     assert not [kind for kind, _ in events if kind == "live"]
 
 
-def test_source_command_survives_scan_failure(monkeypatch, tmp_path):
+def test_source_switch_exception_pauses_without_retry(monkeypatch, tmp_path):
     events = []
-    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text)))
-    def explode(source):
-        raise OSError("audio service unavailable")
-    monkeypatch.setattr(worker, "resolve_source", explode)
-    meeting = worker.Meeting(tmp_path, {"mode": "Transcript only"})
-    meeting.commands_in = [{"cmd": "source", "source": {"kind": "app", "id": "b2"}}, {"cmd": "stop"}]
-    meeting.commands()
-    assert ("status", "Cannot check audio sources right now.") in [(k, t) for k, t in events]
-    assert meeting.source == {"kind": "auto"}
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text, data)))
+
+    def resolve(source):
+        if source["id"] == "b":
+            raise OSError("audio service unavailable")
+        return ("Alpha", lambda *a: None)
+
+    meeting, readers = _capture_meeting(tmp_path, monkeypatch,
+                                        source={"kind": "app", "id": "a"}, resolve=resolve)
+
+    async def run():
+        task = asyncio.create_task(meeting.capture())
+        while len(readers) < 1:
+            await asyncio.sleep(.01)
+        meeting.change_source({"kind": "app", "id": "b"}, seq=1)
+        for _ in range(300):
+            if any(kind == "source_failed" for kind, _, _ in events):
+                break
+            await asyncio.sleep(.01)
+        meeting.stop.set()
+        await asyncio.wait_for(task, 2)
+    asyncio.run(run())
+    failed = [event for event in events if event[0] == "source_failed"]
+    assert len(failed) == 1 and failed[0][2]["seq"] == 1
+    assert meeting.paused.is_set()
+    assert len(readers) == 1
+    assert meeting.engine.starts == 1 and meeting.engine.stops == 1
 
 
 def test_inbox_allows_source_name_update(tmp_path):
@@ -995,3 +1031,182 @@ def test_inbox_keep_truncates_note_to_existing_limit(tmp_path, monkeypatch):
     _seed_inbox(tmp_path)
     worker.history(tmp_path, {"page": "Inbox", "id": "cap-001", "keep": True, "note": "n" * 20001})
     assert len(CaptureInbox(tmp_path / "captures.db").detail("cap-001")["note"]) == 20000
+
+
+def _capture_meeting(tmp_path, monkeypatch, source=None, resolve=None, sources=None):
+    readers = []
+
+    class FakeSource(FakeSourceBase):
+        def __init__(self, identity, name, reader):
+            super().__init__(identity, name, reader)
+            readers.append(self)
+
+    monkeypatch.setattr(worker, "open_sound_source", FakeSource)
+    monkeypatch.setattr(worker, "CaptureInbox", StoreFake)
+    monkeypatch.setattr(worker, "target_gone", lambda s: False)
+    monkeypatch.setattr(worker, "resolve_source", resolve or (lambda s: ("Alpha", lambda *a: None)))
+    monkeypatch.setattr(worker, "scan_sources", lambda: sources or [{"kind": "auto", "name": "Zoom (auto)"}])
+    meeting = worker.Meeting(tmp_path, {"mode": "Transcript only", "cmd": "start", "source": source or {"kind": "auto"}})
+    meeting.engine, meeting.label = EngineFake(), "test"
+    return meeting, readers
+
+
+def test_source_switch_stops_old_reader_before_resolving_new(monkeypatch, tmp_path):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text, data)))
+    order = []
+    labels = {"a": "Alpha", "b": "Beta"}
+
+    def resolve(source):
+        order.append(source["id"])
+        return labels[source["id"]], lambda *a: None
+
+    meeting, readers = _capture_meeting(tmp_path, monkeypatch,
+                                        source={"kind": "app", "id": "a"}, resolve=resolve)
+
+    async def run():
+        task = asyncio.create_task(meeting.capture())
+        while len(readers) < 1:
+            await asyncio.sleep(.01)
+        meeting.change_source({"kind": "app", "id": "b"}, seq=1)
+        for _ in range(300):
+            if any(kind == "live" and data.get("seq") == 1 for kind, _, data in events):
+                break
+            await asyncio.sleep(.01)
+        meeting.stop.set()
+        await asyncio.wait_for(task, 2)
+    asyncio.run(run())
+    assert order == ["a", "b"]
+    assert readers[0].stop.is_set()
+    assert [r.name for r in readers] == ["Alpha", "Beta"]
+    live = [event for event in events if event[0] == "live"]
+    assert live[-1][2]["seq"] == 1 and live[-1][2]["source"] == {"kind": "app", "id": "b"}
+    assert live[-1][2]["source_label"] == "Beta"
+    assert meeting.engine.starts == 1 and meeting.engine.stops == 1
+
+
+def test_source_switch_failure_pauses_without_retry(monkeypatch, tmp_path):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text, data)))
+    labels = {"a": "Alpha", "b": "Beta"}
+
+    def resolve(source):
+        return (labels[source["id"]], lambda *a: None) if source["id"] == "a" else None
+
+    meeting, readers = _capture_meeting(tmp_path, monkeypatch,
+                                        source={"kind": "app", "id": "a"}, resolve=resolve)
+
+    async def run():
+        task = asyncio.create_task(meeting.capture())
+        while len(readers) < 1:
+            await asyncio.sleep(.01)
+        meeting.change_source({"kind": "app", "id": "b"}, seq=1)
+        for _ in range(300):
+            if any(kind == "source_failed" for kind, _, _ in events):
+                break
+            await asyncio.sleep(.01)
+        meeting.stop.set()
+        await asyncio.wait_for(task, 2)
+    asyncio.run(run())
+    failed = [event for event in events if event[0] == "source_failed"]
+    assert len(failed) == 1
+    assert failed[0][2]["seq"] == 1 and failed[0][2]["source"]["id"] == "b"
+    assert failed[0][1] == "Audio paused. Could not open the selected source."
+    assert meeting.paused.is_set()
+    assert len(readers) == 1  # no fallback or reopening while failed
+    assert meeting.engine.starts == 1 and meeting.engine.stops == 1
+
+
+def test_source_retry_and_return_resume_without_restart(monkeypatch, tmp_path):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text, data)))
+    labels = {"a": "Alpha", "b": "Beta"}
+
+    def resolve(source):
+        return labels[source["id"]], lambda *a: None
+
+    meeting, readers = _capture_meeting(tmp_path, monkeypatch,
+                                        source={"kind": "app", "id": "a"}, resolve=resolve)
+
+    async def run():
+        task = asyncio.create_task(meeting.capture())
+        while len(readers) < 1:
+            await asyncio.sleep(.01)
+        meeting.change_source({"kind": "app", "id": "b"}, seq=1)
+        while len(readers) < 2:
+            await asyncio.sleep(.01)
+        meeting.paused.set()  # simulate failed pause
+        meeting.change_source({"kind": "app", "id": "a"}, seq=2)
+        meeting.paused.clear()
+        while len(readers) < 3:
+            await asyncio.sleep(.01)
+        meeting.stop.set()
+        await asyncio.wait_for(task, 2)
+    asyncio.run(run())
+    assert [r.name for r in readers] == ["Alpha", "Beta", "Alpha"]
+    assert meeting.engine.starts == 1 and meeting.engine.stops == 1
+
+
+def test_source_command_registers_request_without_resolving(monkeypatch, tmp_path):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text, data)))
+    meeting = worker.Meeting(tmp_path, {"mode": "Transcript only"})
+    meeting.commands_in = [
+        {"cmd": "source", "source": {"kind": "app", "id": "b2", "name": "Chrome"}, "seq": 1},
+        {"cmd": "source", "source": {"kind": "bogus"}, "seq": 2},
+        {"cmd": "stop"},
+    ]
+    meeting.commands()
+    assert meeting.source == {"kind": "app", "id": "b2", "name": "Chrome"}
+    assert meeting.source_seq == 1
+    # The bogus kind is rejected; no resolve or open happens for it.
+    assert ("status", "Unknown audio source.") in [(k, t) for k, t, _ in events]
+
+
+def test_source_command_resume_leaves_failed_pause(monkeypatch, tmp_path):
+    meeting = worker.Meeting(tmp_path, {"mode": "Transcript only"})
+    meeting.paused.set()
+    meeting.commands_in = [
+        {"cmd": "source", "source": {"kind": "app", "id": "b2"}, "seq": 1, "resume": True},
+        {"cmd": "stop"},
+    ]
+    meeting.commands()
+    assert not meeting.paused.is_set()
+    assert meeting.source == {"kind": "app", "id": "b2"}
+
+
+def test_ready_timeout_fails_explicit_source(monkeypatch, tmp_path):
+    events = []
+    monkeypatch.setattr(worker, "emit", lambda kind, text="", **data: events.append((kind, text, data)))
+
+    class NeverReady:
+        def wait(self, timeout=None):
+            return False
+
+    class SlowSource(FakeSourceBase):
+        def __init__(self, identity, name, reader):
+            super().__init__(identity, name, reader)
+            self.ready = NeverReady()
+
+    monkeypatch.setattr(worker, "open_sound_source", SlowSource)
+    monkeypatch.setattr(worker, "CaptureInbox", StoreFake)
+    monkeypatch.setattr(worker, "target_gone", lambda s: False)
+    monkeypatch.setattr(worker, "resolve_source", lambda s: ("Beta", lambda *a: None))
+    meeting = worker.Meeting(tmp_path, {"mode": "Transcript only", "cmd": "start",
+                                        "source": {"kind": "app", "id": "b", "name": "Beta"}})
+    meeting.engine, meeting.label = EngineFake(), "test"
+
+    async def run():
+        task = asyncio.create_task(meeting.capture())
+        # Use a non-zero seq so the explicit-switch failure path is taken.
+        meeting.change_source({"kind": "app", "id": "b", "name": "Beta"}, seq=1)
+        for _ in range(300):
+            if any(kind == "source_failed" for kind, _, _ in events):
+                break
+            await asyncio.sleep(.01)
+        meeting.stop.set()
+        await asyncio.wait_for(task, 2)
+    asyncio.run(run())
+    failed = [event for event in events if event[0] == "source_failed"]
+    assert failed and failed[0][1] == "Audio paused. Could not open Beta."
+    assert meeting.paused.is_set()

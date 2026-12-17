@@ -43,7 +43,19 @@ fn preferred_source(saved: &Value) -> Value {
     }
 }
 fn same_source(a: &Value, b: &Value) -> bool {
-    a["kind"] == b["kind"] && a["id"] == b["id"]
+    if a["kind"] != b["kind"] {
+        return false;
+    }
+    if a["kind"] == "app" {
+        // For apps, compare ID and PID when the PID is supplied in either side.
+        if a["id"] != b["id"] {
+            return false;
+        }
+        let pid_a = a["pid"].as_u64().unwrap_or(0);
+        let pid_b = b["pid"].as_u64().unwrap_or(0);
+        return pid_a == 0 || pid_b == 0 || pid_a == pid_b;
+    }
+    true
 }
 fn source_index(sources: &[Value], wanted: &Value) -> i32 {
     sources
@@ -261,6 +273,13 @@ struct App {
     records: Vec<String>,
     sources: Vec<Value>,
     source: Value,
+    pending_source: Option<Value>,
+    confirmed_source: Option<Value>,
+    previous_source: Option<Value>,
+    source_seq: u64,
+    meeting_active: bool,
+    source_failed: bool,
+    zoom_ready: bool,
     revision: u64,
     count_revision: u64,
     write_pending: bool,
@@ -401,7 +420,14 @@ impl App {
     }
     fn sync(&self) {
         let (w, p) = (&self.main, &self.pop);
-        w.set_zoom_source(self.source_is_zoom());
+        w.set_zoom_ready(self.zoom_ready);
+        w.set_source_failed(self.source_failed);
+        w.set_source_switching(self.meeting_active && !w.get_live() && !self.source_failed);
+        w.set_previous_source_name(
+            self.previous_source.as_ref()
+                .map(|s| text(&s["name"]))
+                .unwrap_or_default(),
+        );
         p.set_theme(w.get_theme());
         p.set_large(w.get_large());
         p.set_busy(w.get_busy());
@@ -543,20 +569,32 @@ impl App {
                 }
             }
             "scan" if self.control.is_some() => self.send(json!({"cmd":"sources"})),
-            "source" => {
-                let picked = w.get_source_picked().to_string();
-                let i = self
-                    .sources
-                    .iter()
-                    .position(|item| item["name"].as_str() == Some(picked.as_str()))
-                    .unwrap_or(0);
-                if let Some(chosen) = self.sources.get(i).cloned() {
+            "source" | "retry-source" | "previous-source" => {
+                let resume = matches!(action, "retry-source" | "previous-source");
+                let chosen = if resume {
+                    if action == "previous-source" {
+                        self.confirmed_source.clone()
+                    } else {
+                        self.pending_source.clone().or_else(|| self.confirmed_source.clone())
+                    }
+                } else {
+                    let i = w.get_source_index().max(0) as usize;
+                    self.sources.get(i).cloned()
+                };
+                let Some(chosen) = chosen else { return };
+                if self.meeting_active {
+                    self.source_seq += 1;
+                    self.pending_source = Some(chosen.clone());
+                    self.source_failed = false;
+                    let mut req = json!({"cmd":"source","source":chosen,"seq":self.source_seq});
+                    if resume {
+                        req["resume"] = json!(true);
+                    }
+                    self.send(req);
+                } else {
                     self.source = chosen;
                     if self.persist_patch(&json!({"source": self.source.clone()})).is_err() {
                         w.set_message("Could not save preferences.".into());
-                    }
-                    if self.control.is_some() {
-                        self.send(json!({"cmd":"source","source":self.source.clone()}));
                     }
                 }
             }
@@ -581,6 +619,12 @@ impl App {
                     w.set_topics("".into());
                     w.set_topic("".into());
                     w.set_provider("".into());
+                    self.meeting_active = true;
+                    self.source_seq = 0;
+                    self.pending_source = None;
+                    self.confirmed_source = None;
+                    self.previous_source = None;
+                    self.source_failed = false;
                 }
 
                 w.set_busy(true);
@@ -805,11 +849,6 @@ impl App {
         });
     }
 
-    fn source_is_zoom(&self) -> bool {
-        self.source["kind"].as_str() == Some("auto")
-            || self.source["name"].as_str().unwrap_or("").contains("Zoom")
-    }
-
     fn event(&mut self, v: Value) {
         let w = &self.main;
         let s = text(&v["text"]);
@@ -838,14 +877,16 @@ impl App {
                 w.set_topics(topics.iter().map(timestamped).collect::<Vec<_>>().join("\n").into());
             }
             "sources" => {
+                self.zoom_ready = v["zoom_ready"] == true;
+                let wanted = self.pending_source.as_ref().unwrap_or(&self.source);
                 let items = display_items(
                     &v["items"].as_array().cloned().unwrap_or_default(),
-                    &self.source,
+                    wanted,
                 );
                 let labels: Vec<SharedString> =
                     items.iter().map(|item| text(&item["name"])).collect();
                 w.set_source_labels(ModelRc::from(labels.as_slice()));
-                w.set_source_index(source_index(&items, &self.source));
+                w.set_source_index(source_index(&items, wanted));
                 self.sources = items;
             }
             "status" => w.set_message(s),
@@ -870,10 +911,31 @@ impl App {
                 w.set_paused(false);
                 w.set_provider(s.clone());
                 w.set_message(s);
+                // Only a matching seq promotes the pending source.
+                let seq = v["seq"].as_u64().unwrap_or(0);
+                if seq == self.source_seq {
+                    if let Some(pending) = self.pending_source.take() {
+                        self.previous_source = self.confirmed_source.take();
+                        self.confirmed_source = Some(pending);
+                        self.source = self.confirmed_source.clone().unwrap_or(json!({"kind": "auto"}));
+                        if self.persist_patch(&json!({"source": self.source.clone()})).is_err() {
+                            w.set_message("Could not save preferences.".into());
+                        }
+                    }
+                    self.source_failed = false;
+                }
                 if first {
                     w.set_page("Live".into());
                     self.sync();
                     self.show_assistant();
+                }
+            }
+            "source_failed" => {
+                let seq = v["seq"].as_u64().unwrap_or(0);
+                if seq == self.source_seq {
+                    self.source_failed = true;
+                    w.set_paused(true);
+                    w.set_message(s);
                 }
             }
             "line" => {
@@ -917,6 +979,11 @@ impl App {
                 w.set_live(false);
                 self.live_start = None;
                 w.set_elapsed_text("".into());
+                self.meeting_active = false;
+                self.pending_source = None;
+                self.confirmed_source = None;
+                self.previous_source = None;
+                self.source_failed = false;
                 if self.quitting {
                     let _ = slint::quit_event_loop();
                 }
@@ -949,7 +1016,6 @@ fn main() -> Result<(), slint::PlatformError> {
     w.set_transcript(ModelRc::from(lines.clone()));
     pop.set_transcript(ModelRc::from(lines.clone()));
     w.set_hardware(windows::hardware().into());
-    w.set_zoom(windows::zoom_open());
     for win in [&w, &pop] {
         win.on_action(|action| dispatch(&action));
     }
@@ -964,6 +1030,13 @@ fn main() -> Result<(), slint::PlatformError> {
         records: vec![],
         sources: vec![json!({"kind": "auto", "name": "Zoom (auto)"})],
         source: json!({"kind": "auto"}),
+        pending_source: None,
+        confirmed_source: None,
+        previous_source: None,
+        source_seq: 0,
+        meeting_active: false,
+        source_failed: false,
+        zoom_ready: false,
         revision: 0,
         count_revision: 0,
         write_pending: false,
@@ -1017,7 +1090,6 @@ fn main() -> Result<(), slint::PlatformError> {
         move || {
             if let Some(w) = weak.upgrade() {
                 if w.window().is_visible() && w.get_page() == "Home" {
-                    w.set_zoom(windows::zoom_open());
                     w.set_hardware(windows::hardware().into());
                 }
             }

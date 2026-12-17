@@ -5,8 +5,7 @@ use windows_sys::{
         Foundation::*,
         Graphics::Gdi::*,
         System::{
-            Diagnostics::ToolHelp::*, JobObjects::*, LibraryLoader::GetModuleHandleW,
-            SystemInformation::*,
+            JobObjects::*, LibraryLoader::GetModuleHandleW, SystemInformation::*,
         },
         UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
@@ -58,28 +57,6 @@ pub fn hardware() -> String {
             ram.ullAvailPhys as f64 / 1073741824.,
             ram.ullTotalPhys as f64 / 1073741824.
         )
-    }
-}
-
-pub fn zoom_open() -> bool {
-    unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snapshot == INVALID_HANDLE_VALUE {
-            return false;
-        }
-        let mut entry = PROCESSENTRY32W::default();
-        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        let mut found = Process32FirstW(snapshot, &mut entry) != 0;
-        while found {
-            let name = &entry.szExeFile;
-            let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
-            if String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("Zoom.exe") {
-                break;
-            }
-            found = Process32NextW(snapshot, &mut entry) != 0;
-        }
-        CloseHandle(snapshot);
-        found
     }
 }
 

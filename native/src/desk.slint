@@ -17,7 +17,6 @@ component Kicker inherits Label {
 component SpeechLog inherits Rectangle {
     in-out property <bool> follow: true;
     in property <int> pin: 0;
-    in property <bool> zoom: false;
     in property <[string]> speech;
 
     function scroll-to-bottom() {
@@ -39,7 +38,7 @@ component SpeechLog inherits Rectangle {
         }
     }
     Text {
-        text: root.zoom ? "Zoom audio only" : "No captured audio yet";
+        text: "No captured audio yet";
         color: Theme.text-secondary;
         padding: 4px;
         visible: root.speech.length == 0;
@@ -261,7 +260,10 @@ export component Desk inherits Window {
     in-out property <bool> busy;
     in-out property <bool> live;
     in-out property <bool> paused;
-    in-out property <bool> zoom;
+    in-out property <bool> zoom-ready;
+    in-out property <bool> source-failed;
+    in-out property <bool> source-switching;
+    in-out property <string> previous-source-name;
     in-out property <bool> pinned: true;
     in-out property <bool> compact;
     in-out property <bool> collapsed;
@@ -300,7 +302,6 @@ export component Desk inherits Window {
     in-out property <bool> history-writing: false;
     in-out property <bool> show-privacy: false;
     in-out property <bool> show-diag: false;
-    in property <bool> zoom-source: false;
     callback action(string);
     title: overlay ? "DaListener  ·  Answers" : "DaListener";
     always-on-top: overlay && pinned;
@@ -354,7 +355,7 @@ export component Desk inherits Window {
                     VerticalLayout {
                         padding: 26px; spacing: 12px;
                         Label { text: "MEETING ASSISTANT"; color: Theme.text-secondary; font-size: 12px; letter-spacing: 1.5px; font-weight: 700; }
-                        Label { text: root.live ? "Meeting in progress" + (root.elapsed-text == "" ? "" : "  ·  " + root.elapsed-text) : root.zoom-source ? "Zoom audio detected" : "Ready — any playing application or all system audio"; color: Theme.text; font-size: 25px; font-weight: 650; }
+                        Label { text: root.live ? "Meeting in progress" + (root.elapsed-text == "" ? "" : "  ·  " + root.elapsed-text) : root.source-switching ? "Switching audio…" : root.source-failed ? "Paused" : root.zoom-ready ? "Zoom audio detected" : "Waiting for Zoom audio"; color: Theme.text; font-size: 25px; font-weight: 650; }
                         Label { text: "Only the chosen audio source is captured. The microphone stays off. Confirm everyone agrees before starting; meeting text is saved locally."; color: Theme.text-secondary; }
                         HorizontalLayout {
                             spacing: 10px;
@@ -509,7 +510,9 @@ export component Desk inherits Window {
                         accepted => { root.action("ask"); }
                     }
                     Action { primary: true; text: "What next?"; enabled: root.live && root.mode != "Transcript only"; clicked => { root.action("ask"); } }
-                    Action { text: root.paused ? "Resume" : "Pause"; enabled: root.live; clicked => { root.action("pause"); } }
+                    if root.source-failed: Action { text: "Retry"; enabled: root.live; clicked => { root.action("retry-source"); } }
+                    if root.source-failed && root.previous-source-name != "": Action { text: "Resume " + root.previous-source-name; enabled: root.live; clicked => { root.action("previous-source"); } }
+                    Action { text: root.paused ? "Resume" : "Pause"; enabled: root.live && !root.source-failed; clicked => { root.action("pause"); } }
                 }
                 if !root.overlay: VerticalLayout {
                     spacing: 4px;
@@ -521,7 +524,7 @@ export component Desk inherits Window {
                     if root.aux == "Transcript": VerticalLayout {
                         spacing: 4px;
                         vertical-stretch: 1;
-                        SpeechLog { speech: root.transcript; pin: root.scroll-rev; follow <=> root.follow-speech; zoom: root.zoom-source; min-height: 48px; vertical-stretch: 1; }
+                        SpeechLog { speech: root.transcript; pin: root.scroll-rev; follow <=> root.follow-speech; min-height: 48px; vertical-stretch: 1; }
                     }
                     if root.aux == "Context": TextEdit { read-only: true; text: root.context; min-height: 48px; vertical-stretch: 1; }
                     if root.aux == "Summary": VerticalLayout {

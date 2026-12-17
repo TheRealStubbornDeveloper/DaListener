@@ -382,6 +382,26 @@ def selected_zoom():
     return matches[0] if len(matches) == 1 else None
 
 
+def zoom_ready(items):
+    # Exactly one active Zoom process, counting only app rows whose generated
+    # " · <pid>" suffix is removed. No match, multiple matches or a failed
+    # enumeration never indicate detection.
+    matches = 0
+    for item in items:
+        if item.get("kind") != "app":
+            continue
+        name = item["name"]
+        if " · " in name:
+            name = name.rsplit(" · ", 1)[0]
+        matches += name.casefold() == "zoom"
+    return matches == 1
+
+
+def emit_sources():
+    items = scan_sources()
+    emit("sources", items=items, zoom_ready=zoom_ready(items))
+
+
 def scan_sources():
     items = [{"kind": "auto", "id": "", "pid": 0, "name": "Zoom (auto)"}]
     try:
@@ -449,14 +469,20 @@ class Meeting:
         self.commands_in = ()
         self.source = dict(options.get("source") or {"kind": "auto"})
         self.source_lock = threading.RLock()
+        self.source_seq = 0
         self.last_pressure = -60.
 
-    def change_source(self, source):
+    def change_source(self, source, seq=None):
         wanted = {key: source.get(key) for key in ("kind", "id", "pid", "name")
                   if source.get(key) not in (None, "")}
         if wanted.get("kind") not in ("auto", "app", "system"):
             return False
         with self.source_lock:
+            if seq is None:
+                seq = self.source_seq + 1
+            elif seq <= self.source_seq:
+                return False  # stale request
+            self.source_seq = seq
             self.source = wanted
         return True
 
@@ -473,22 +499,15 @@ class Meeting:
                     self.paused.clear()
                     emit("status", "Resuming audio…")
                 elif cmd == "sources":
-                    emit("sources", items=scan_sources())
+                    emit_sources()
                 elif cmd == "source":
-                    wanted = action.get("source") or {}
-                    if wanted.get("kind") not in ("auto", "app", "system"):
+                    # Register the request; the capture loop resolves it. An
+                    # invalid switch pauses there instead of leaving a reader.
+                    if not self.change_source(action.get("source") or {}, action.get("seq")):
                         emit("status", "Unknown audio source.")
-                    else:
-                        try:
-                            resolved = resolve_source(wanted)
-                        except Exception:
-                            emit("status", "Cannot check audio sources right now.")
-                        else:
-                            if resolved is None:
-                                emit("status", "That application is not playing audio.")
-                            else:
-                                self.change_source(wanted)
-                                emit("status", "Switching audio…")
+                    elif action.get("resume"):
+                        self.paused.clear()
+                        emit("status", "Resuming audio…")
                 elif cmd == "bookmark" and self.store:
                     previous = self.store.detail(self.id)["note"]
                     self.store.update(self.id, {"note": (previous + "\n\n" + action["text"][:4000]).strip()})
@@ -571,7 +590,9 @@ class Meeting:
         threading.Thread(target=self.replies.topics, daemon=True).start()
         audio = None
         opened = None
+        opened_seq = -1
         label = ""
+        joining = None
         sequence = 0
         drops = 0
         last_gone = 0.0
@@ -579,56 +600,113 @@ class Meeting:
             while not self.stop.is_set():
                 with self.source_lock:
                     wanted = dict(self.source)
-                if audio and (self.paused.is_set() or wanted != opened):
+                    wanted_seq = self.source_seq
+                if joining is not None:
+                    # A stale reader that outlived its join keeps its reference;
+                    # no replacement opens until it exits.
+                    if joining.thread.is_alive():
+                        await asyncio.sleep(.05)
+                        continue
+                    joining = None
+                if audio and (self.paused.is_set() or wanted != opened or wanted_seq != opened_seq):
                     audio.stop.set()
                     await asyncio.to_thread(audio.thread.join, 1)
+                    joining = audio if audio.thread.is_alive() else None
                     audio, opened = None, None
                 if self.paused.is_set():
                     await asyncio.sleep(.1)
                     continue
                 if audio is None:
-                    resolved = await asyncio.to_thread(resolve_source, wanted)
+                    try:
+                        resolved = await asyncio.to_thread(resolve_source, wanted)
+                    except Exception:
+                        resolved = None
+                        emit_sources()
+                        if wanted_seq == 0:
+                            emit("status", "Cannot check audio sources right now.")
+                            await asyncio.sleep(1)
+                            continue
+                        self.paused.set()
+                        emit("source_failed",
+                             f"Audio paused. Could not open {wanted.get('name') or 'the selected source'}.",
+                             seq=wanted_seq, source=wanted)
+                        continue
+                    if self.stop.is_set():
+                        break
+                    with self.source_lock:
+                        superseded = self.source_seq != wanted_seq
                     if resolved is None:
-                        emit("sources", items=scan_sources())
-                        emit("status", "No Zoom audio found. Choose an audio source.")
-                        await asyncio.sleep(1)
+                        emit_sources()
+                        if wanted_seq == 0:
+                            emit("status", "No Zoom audio found. Choose an audio source.")
+                            await asyncio.sleep(1)
+                            continue
+                        if superseded:
+                            continue
+                        self.paused.set()
+                        emit("source_failed",
+                             f"Audio paused. Could not open {wanted.get('name') or 'the selected source'}.",
+                             seq=wanted_seq, source=wanted)
                         continue
                     label, reader = resolved
-                    audio = open_sound_source(label, label, reader)
-                    if not await asyncio.to_thread(audio.ready.wait, 6) or audio.stop.is_set():
-                        audio = None
-                        emit("status", f"Cannot open {label} audio. Choose another source.")
-                        await asyncio.sleep(1)
+                    candidate = open_sound_source(label, label, reader)
+                    ready = await asyncio.to_thread(candidate.ready.wait, 6)
+                    if self.stop.is_set():
+                        candidate.stop.set()
+                        joining = candidate if candidate.thread.is_alive() else None
+                        break
+                    with self.source_lock:
+                        superseded = self.source_seq != wanted_seq
+                    if self.paused.is_set() or superseded:
+                        candidate.stop.set()
+                        joining = candidate if candidate.thread.is_alive() else None
                         continue
-                    if self.paused.is_set() or self.stop.is_set():
-                        audio.stop.set()
-                        audio = None
+                    if not ready or candidate.stop.is_set():
+                        candidate.stop.set()
+                        joining = candidate if candidate.thread.is_alive() else None
+                        if wanted_seq == 0:
+                            emit("status", f"Cannot open {label} audio. Choose another source.")
+                            await asyncio.sleep(1)
+                            continue
+                        if superseded:
+                            continue
+                        self.paused.set()
+                        emit("source_failed", f"Audio paused. Could not open {label}.",
+                             seq=wanted_seq, source=wanted)
                         continue
+                    audio = candidate
                     opened = wanted
+                    opened_seq = wanted_seq
                     drops = 0
                     if self.store:
                         self.store.update(self.id, {"source_name": label})
-                    emit("live", f"{label} · {self.label}".rstrip(" ·"))
+                    emit("live", f"{label} · {self.label}".rstrip(" ·"),
+                         seq=opened_seq, source=wanted, source_label=label)
                     if (psutil.virtual_memory().percent > 90
                             and time.monotonic() - self.last_pressure > 60):
                         self.last_pressure = time.monotonic()
                         emit("error", "Low available memory. Close unused applications.")
                     continue
                 if audio.stop.is_set():
-                    emit("status", f"{label} closed. Choose another audio source.")
                     audio, opened = None, None
+                    self.paused.set()
+                    emit("source_failed", f"{label} closed. Choose another audio source.",
+                         seq=opened_seq, source=wanted)
                     continue
                 if time.monotonic() - last_gone > 1:
                     last_gone = time.monotonic()
                     if await asyncio.to_thread(target_gone, wanted):
-                        emit("sources", items=scan_sources())
+                        emit_sources()
                         ended = ("Zoom audio ended. Choose an audio source."
                                  if wanted.get("kind") == "auto"
                                  else f"{label} is no longer playing audio. Choose another source.")
                         emit("status", ended)
                         audio.stop.set()
                         await asyncio.to_thread(audio.thread.join, 1)
+                        joining = audio if audio.thread.is_alive() else None
                         audio, opened = None, None
+                        self.paused.set()
+                        emit("source_failed", ended, seq=opened_seq, source=wanted)
                         continue
                 if drops != audio.dropped:
                     drops = audio.dropped
@@ -710,8 +788,8 @@ def main():
             meeting.commands_in = commands
             meeting.run()
         elif cmd == "scan":
-            emit("sources", items=scan_sources())
-            emit("status", "Zoom audio ready" if selected_zoom() else "No Zoom audio found. Choose an audio source.")
+            emit_sources()
+            emit("status", "Audio sources checked.")
     except ConfigurationError as exc:
         emit("error", str(exc))
     except Exception as exc:
