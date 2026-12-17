@@ -539,41 +539,77 @@ export component Desk inherits Window {
                     if root.aux == "Topics": TextEdit { read-only: true; text: root.topics; min-height: 48px; vertical-stretch: 1; }
                 }
             }
-            if root.page == "Meetings" || root.page == "Inbox" || root.page == "Library": ScrollView {
+            if root.page == "Meetings" || root.page == "Inbox" || root.page == "Library": VerticalLayout {
                 vertical-stretch: 1;
-                VerticalLayout {
-                spacing: 9px;
-                Label { text: root.page == "Meetings" ? "Completed assistant meetings. Search, review and add notes." : root.page == "Inbox" ? "Captured items awaiting review. Keep what matters; the rest is discarded." : "Retained captures you chose to keep."; color: Theme.text-secondary; }
+                spacing: 12px;
+                // Fixed header: description, error, search and pagination.
+                Label { text: root.page == "Meetings" ? "Completed assistant meetings. Search, review and add notes." : root.page == "Inbox" ? "Temporary captures awaiting review" : "Captures you kept"; color: Theme.text-secondary; }
                 if root.history-error != "": Label { text: root.history-error; color: Theme.warning; }
                 HorizontalLayout {
                     spacing: 8px;
-                    LineEdit { text <=> root.search; placeholder-text: "Search by title or transcript"; accepted => { root.action("search"); } }
-                    Button { text: "Search"; clicked => { root.action("search"); } }
-                    Button { text: "Previous"; enabled: root.offset > 0; clicked => { root.action("back"); } }
-                    Button { text: "Next"; enabled: root.more; clicked => { root.action("forward"); } }
+                    LineEdit { text <=> root.search; placeholder-text: "Search by title or transcript"; enabled: !root.history-writing; accepted => { root.action("search"); } }
+                    Button { text: "Search"; enabled: !root.history-writing; clicked => { root.action("search"); } }
+                    Button { text: "Previous"; enabled: root.offset > 0 && !root.history-writing; clicked => { root.action("back"); } }
+                    Button { text: "Next"; enabled: root.more && !root.history-writing; clicked => { root.action("forward"); } }
                 }
-                if root.records.length == 0: Label { text: root.page == "Meetings" ? "No matching meetings." : root.page == "Inbox" ? "No captured items yet." : "No retained captures."; }
-                ListView {
-                    min-height: 85px;
-                    for row[i] in root.records: Rectangle {
-                        height: 38px; border-radius: 6px;
-                        background: root.selected == i ? Theme.accent-surface : hit.has-hover ? #8597b326 : transparent;
-                        Label { x: 8px; width: parent.width - 16px; text: row; overflow: elide; wrap: no-wrap; }
-                        hit := TouchArea { clicked => { root.selected = i; root.action("detail"); } }
-                    }
-                }
-                TextEdit { read-only: true; text: root.detail; placeholder-text: "Select a meeting to read the transcript."; min-height: 108px; vertical-stretch: 2; }
-                TextEdit { text <=> root.note; placeholder-text: "Notes and bookmarks"; min-height: 70px; vertical-stretch: 1; }
-                if root.page == "Meetings": LineEdit {
-                    text <=> root.detail-project;
-                    placeholder-text: "Project (optional)";
-                    enabled: root.detail-ready;
-                }
+                // Split: list and detail.
                 HorizontalLayout {
-                    spacing: 8px;
-                    if root.page == "Inbox": Action { text: "Keep in Library"; enabled: root.selected >= 0 && !root.history-writing; clicked => { root.action("keep"); } }
-                    Action { text: root.page == "Meetings" ? "Save notes & project" : "Save notes"; enabled: root.selected >= 0 && root.detail-ready && !root.history-writing; clicked => { root.action("note"); } }
-                }
+                    vertical-stretch: 1;
+                    spacing: 12px;
+                    // List pane (300px on wide, full width on narrow).
+                    VerticalLayout {
+                        width: root.width >= 980px ? 300px : root.width - 200px - 56px;
+                        vertical-stretch: 1;
+                        spacing: 4px;
+                        if root.records.length == 0 && root.history-error == "": Label { text: root.search != "" ? "No matches" : root.page == "Meetings" ? "No matching meetings." : root.page == "Inbox" ? "No captured items yet." : "No retained captures."; color: Theme.text-secondary; }
+                        if root.records.length == 0 && root.history-error == "": Rectangle { vertical-stretch: 1; }
+                        ListView {
+                            vertical-stretch: 1;
+                            for row[i] in root.records: Rectangle {
+                                height: 38px; border-radius: 6px;
+                                background: root.selected == i ? Theme.accent-surface : hit.has-hover ? #8597b326 : transparent;
+                                accessible-role: button;
+                                accessible-label: row;
+                                accessible-action-default => { root.selected = i; root.action("detail"); }
+                                Label { x: 8px; width: parent.width - 16px; text: row; overflow: elide; wrap: no-wrap; color: root.selected == i ? Theme.accent : Theme.text; }
+                                hit := TouchArea { enabled: !root.history-writing; mouse-cursor: pointer; clicked => { root.selected = i; root.action("detail"); } }
+                            }
+                        }
+                    }
+                    // Detail pane.
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        vertical-stretch: 1;
+                        spacing: 8px;
+                        if root.selected < 0: VerticalLayout {
+                            vertical-stretch: 1;
+                            spacing: 8px;
+                            Label { text: root.page == "Meetings" ? "Select a meeting" : "Select a capture"; color: Theme.text-secondary; vertical-alignment: center; horizontal-alignment: center; }
+                            Rectangle { vertical-stretch: 1; }
+                        }
+                        if root.selected >= 0 && !root.detail-ready: Label { text: "Loading…"; color: Theme.text-secondary; }
+                        if root.selected >= 0 && root.detail-ready: VerticalLayout {
+                            vertical-stretch: 1;
+                            spacing: 8px;
+                            ScrollView {
+                                vertical-stretch: 2;
+                                TextEdit { read-only: true; text: root.detail; }
+                            }
+                            TextEdit { text <=> root.note; placeholder-text: "Notes and bookmarks"; min-height: 70px; vertical-stretch: 1; enabled: !root.history-writing; }
+                            if root.page == "Meetings": LineEdit {
+                                text <=> root.detail-project;
+                                placeholder-text: "Project (optional)";
+                                enabled: root.detail-ready && !root.history-writing;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                if root.page == "Inbox": Action { text: "Keep in Library"; enabled: root.selected >= 0 && !root.history-writing; clicked => { root.action("keep"); } }
+                                Action { text: root.page == "Meetings" ? "Save notes & project" : "Save notes"; enabled: root.selected >= 0 && root.detail-ready && !root.history-writing; clicked => { root.action("note"); } }
+                            }
+                        }
+                        // Narrow: back button when detail is shown.
+                        if root.width < 980px && root.selected >= 0: Action { text: "Back to results"; clicked => { root.selected = -1; root.action("detail"); } }
+                    }
                 }
             }
             if !root.overlay && !root.compact && !root.collapsed && (!root.live || root.message != root.provider): Label { text: root.message; font-size: 13px; max-height: 44px; overflow: elide; }

@@ -530,6 +530,8 @@ impl App {
                     req["id"] = json!(id);
                     req["keep"] = json!(action == "keep");
                     if action == "detail" {
+                        w.set_detail("".into());
+                        w.set_note("".into());
                         w.set_detail_project("".into());
                         w.set_detail_ready(false);
                     }
