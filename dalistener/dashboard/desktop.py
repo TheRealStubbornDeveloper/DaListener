@@ -76,7 +76,8 @@ def open_dashboard(url: str, view: str = "") -> None:
             edge = Path(root) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
             if edge.is_file():
                 try:
-                    subprocess.Popen([str(edge), f"--app={url}"])
+                    subprocess.Popen([str(edge), f"--app={url}"],
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                     return
                 except OSError:
                     log.exception("Could not open the dedicated Edge window")
