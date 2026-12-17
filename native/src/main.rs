@@ -107,12 +107,16 @@ impl Card {
         }
     }
 }
-fn apply_capture_exclusion(p: &Desk) {
+fn apply_capture_exclusion(p: &Desk) -> bool {
     if let Ok(handle) = p.window().window_handle().window_handle() {
         if let RawWindowHandle::Win32(w) = handle.as_raw() {
-            windows::set_capture_excluded(w.hwnd.get() as *mut core::ffi::c_void, p.get_capture_excluded());
+            return windows::set_capture_excluded(
+                w.hwnd.get() as *mut core::ffi::c_void,
+                p.get_capture_excluded(),
+            );
         }
     }
+    false
 }
 
 fn answer_byline(card: &Card, threshold: f64) -> String {
@@ -175,6 +179,46 @@ fn count_update(revision: u64, current: u64, event: &Value) -> Option<i64> {
 fn page_backtrack(page: &str, offset: i32, items: usize) -> bool {
     page == "Inbox" && offset > 0 && items == 0
 }
+fn valid_base(base: &str) -> bool {
+    !base.contains(['@', '?', '#'])
+}
+// Merge a single-field patch into the saved document. Malformed or non-object
+// documents are rejected so a partial write never overwrites real settings.
+fn merge_patch(existing: &Value, patch: &Value) -> Result<Value, std::io::Error> {
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "Not a settings object.");
+    if !existing.is_object() || !patch.is_object() {
+        return Err(invalid());
+    }
+    let mut merged = existing.clone();
+    if let Value::Object(fields) = patch {
+        for (key, value) in fields {
+            if key == "secret" || key == "key" {
+                continue;
+            }
+            merged[key.clone()] = value.clone();
+        }
+    }
+    Ok(merged)
+}
+// overlay.json holds [x, y, width, height, compact]; older files carry a sixth
+// pin element that migrates only when native.json has no pinned field.
+fn overlay_geometry(value: &Value, native_pin: Option<bool>) -> Option<(i32, i32, i32, i32, bool, bool)> {
+    let items = value.as_array()?;
+    if items.len() != 5 && items.len() != 6 {
+        return None;
+    }
+    let mut numbers = Vec::with_capacity(items.len());
+    for item in items {
+        numbers.push(item.as_i64()? as i32);
+    }
+    let [x, y, width, height, compact] = <[i32; 5]>::try_from(numbers[..5].to_vec()).ok()?;
+    let pin = if items.len() == 6 {
+        native_pin.unwrap_or(numbers[5] != 0)
+    } else {
+        native_pin.unwrap_or(true)
+    };
+    Some((x, y, width, height, compact != 0, pin))
+}
 
 #[derive(Default)]
 struct Cards {
@@ -220,6 +264,9 @@ struct App {
     revision: u64,
     count_revision: u64,
     write_pending: bool,
+    privacy_warning: bool,
+    pending_privacy: bool,
+    overlay_shown: bool,
     cards: Cards,
     lines: Rc<VecModel<SharedString>>,
     has_draft: bool,
@@ -250,39 +297,51 @@ impl App {
         if std::fs::create_dir_all(path.parent().unwrap()).is_ok() {
             let _ = std::fs::write(
                 path,
-                json!([
-                    point.x,
-                    point.y,
-                    size.width,
-                    size.height,
-                    p.get_compact() as i32,
-                    p.get_pinned() as i32
-                ])
-                .to_string(),
+                json!([point.x, point.y, size.width, size.height, p.get_compact() as i32]).to_string(),
             );
         }
     }
-    fn persist(&self) -> bool {
+    fn persist_patch(&self, patch: &Value) -> std::io::Result<()> {
         let path = prefs();
-        std::fs::create_dir_all(path.parent().unwrap())
-            .and_then(|_| std::fs::write(path, self.options().to_string()))
-            .is_ok()
+        let existing = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+            Err(e) => return Err(e),
+        };
+        let merged = merge_patch(&existing, patch)?;
+        if let Some(base) = merged.get("base").and_then(Value::as_str) {
+            if !valid_base(base) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Invalid server URL.",
+                ));
+            }
+        }
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, merged.to_string())
     }
-    fn save(&self) {
+    fn save(&self) -> bool {
         if self.main.get_base().contains(['@', '?', '#']) {
             self.main.set_warning(
                 "Use the API key field for credentials. Remove URL parameters.".into(),
             );
-            return;
+            return false;
         }
-        if self.persist() {
-            self.main.set_message("Preferences saved.".into());
-        } else {
-            self.main.set_message("Could not save preferences.".into());
+        match self.persist_patch(&self.options()) {
+            Ok(()) => {
+                self.main.set_message("Preferences saved.".into());
+                true
+            }
+            Err(_) => {
+                self.main.set_message("Could not save preferences.".into());
+                false
+            }
         }
     }
     fn load(&mut self) {
         let mut saved_source = json!({"kind": "auto"});
+        let mut native_pin: Option<bool> = None;
         if let Ok(v) = serde_json::from_slice::<Value>(&std::fs::read(prefs()).unwrap_or_default())
         {
             let w = &self.main;
@@ -313,29 +372,32 @@ impl App {
             {
                 w.set_names(names.into());
             }
-            self.pop.set_pinned(v["pinned"] != false);
+            native_pin = v.get("pinned").and_then(Value::as_bool);
+            self.pop.set_pinned(native_pin.unwrap_or(true));
             self.pop.set_capture_excluded(v["capture_excluded"] == true);
             w.set_overlay_opacity(v["overlay_opacity"].as_f64().unwrap_or(1.0).clamp(0.85, 1.0) as f32);
             self.pop
                 .set_overlay_opacity(v["overlay_opacity"].as_f64().unwrap_or(1.0).clamp(0.85, 1.0) as f32);
         }
         self.source = saved_source;
-        if let Ok([x, y, width, height, compact, pin]) = serde_json::from_slice::<[i32; 6]>(
+        let geometry = serde_json::from_slice::<Value>(
             &std::fs::read(prefs().with_file_name("overlay.json")).unwrap_or_default(),
-        ) {
+        )
+        .unwrap_or_default();
+        if let Some((x, y, width, height, compact, pin)) = overlay_geometry(&geometry, native_pin) {
             if windows::on_screen(x, y) {
-                self.pop.set_pinned(pin != 0);
-                self.pop.set_compact(compact != 0);
+                self.pop.set_pinned(pin);
+                self.pop.set_compact(compact);
                 self.pop
                     .window()
                     .set_position(slint::PhysicalPosition::new(x, y));
                 self.pop.window().set_size(slint::PhysicalSize::new(
                     width.clamp(360, 3000) as u32,
-                    height.clamp(if compact != 0 { 220 } else { 320 }, 2500) as u32,
+                    height.clamp(if compact { 220 } else { 320 }, 2500) as u32,
                 ));
             }
         }
-        apply_capture_exclusion(&self.pop);
+        // Load only the intent; exclusion is applied when the overlay shows.
     }
     fn sync(&self) {
         let (w, p) = (&self.main, &self.pop);
@@ -359,6 +421,7 @@ impl App {
         p.set_overlay_opacity(w.get_overlay_opacity());
         w.set_capture_excluded(p.get_capture_excluded());
         for win in [w, p] {
+            win.set_privacy_warning(self.privacy_warning);
             win.set_insufficient(card.abstain);
             win.set_question(card.question.clone());
             win.set_answer(card.rendered().into());
@@ -375,6 +438,36 @@ impl App {
     fn send(&self, v: Value) {
         if let Some(tx) = &self.control {
             let _ = tx.send(v);
+        }
+    }
+    // Show the assistant and apply the pending capture-exclusion intent to the
+    // visible overlay. The main window is never a target.
+    fn show_assistant(&mut self) {
+        if self.pop.get_capture_excluded() {
+            // Protected show: warn until Windows confirms the exclusion.
+            self.pending_privacy = true;
+            self.privacy_warning = true;
+        }
+        if self.pop.show().is_err() {
+            self.main.set_message("Could not open assistant.".into());
+            return;
+        }
+        self.overlay_shown = true;
+        if self.pop.get_capture_excluded() || self.pending_privacy {
+            self.apply_privacy();
+        }
+    }
+    fn apply_privacy(&mut self) {
+        let ok = apply_capture_exclusion(&self.pop);
+        self.pending_privacy = !ok;
+        if self.pop.get_capture_excluded() {
+            self.privacy_warning = !ok;
+        } else {
+            // Deliberate opt-out clears the warning; report a refused release.
+            self.privacy_warning = false;
+            if !ok {
+                self.main.set_message("Could not turn off capture exclusion.".into());
+            }
         }
     }
     fn action(&mut self, action: &str) {
@@ -445,8 +538,9 @@ impl App {
             }
             "save" => {
                 w.set_warning("".into());
-                self.save();
-                w.set_page("Home".into());
+                if self.save() {
+                    w.set_page("Home".into());
+                }
             }
             "scan" if self.control.is_some() => self.send(json!({"cmd":"sources"})),
             "source" => {
@@ -458,7 +552,9 @@ impl App {
                     .unwrap_or(0);
                 if let Some(chosen) = self.sources.get(i).cloned() {
                     self.source = chosen;
-                    self.persist();
+                    if self.persist_patch(&json!({"source": self.source.clone()})).is_err() {
+                        w.set_message("Could not save preferences.".into());
+                    }
                     if self.control.is_some() {
                         self.send(json!({"cmd":"source","source":self.source.clone()}));
                     }
@@ -522,8 +618,7 @@ impl App {
                 let _ = self.pop.hide();
             }
             "toggle" | "pop" => {
-                let _ = self.pop.show();
-                apply_capture_exclusion(&self.pop);
+                self.show_assistant();
             }
             "latest" => {
                 self.cards.index = self.cards.replies.len().saturating_sub(1);
@@ -534,17 +629,38 @@ impl App {
             }
             "pin" => {
                 self.pop.set_pinned(!self.pop.get_pinned());
-                self.persist();
+                if self.persist_patch(&json!({"pinned": self.pop.get_pinned()})).is_err() {
+                    w.set_message("Could not save preferences.".into());
+                }
+                if self.pop.window().is_visible()
+                    && (self.pop.get_capture_excluded() || self.pending_privacy)
+                {
+                    self.apply_privacy();
+                }
             }
             "capture-exclude" => {
                 self.pop.set_capture_excluded(!self.pop.get_capture_excluded());
-                self.persist();
-                apply_capture_exclusion(&self.pop);
+                if self
+                    .persist_patch(&json!({"capture_excluded": self.pop.get_capture_excluded()}))
+                    .is_err()
+                {
+                    w.set_message("Could not save preferences.".into());
+                }
+                if self.pop.window().is_visible() {
+                    self.apply_privacy();
+                } else {
+                    // Hidden: defer the request until the next show or toggle.
+                    self.pending_privacy = self.pop.get_capture_excluded();
+                }
+            }
+            "opacity" => {
+                let opacity = w.get_overlay_opacity().clamp(0.85, 1.0);
+                self.pop.set_overlay_opacity(opacity);
             }
             "collapse" => {
                 self.pop.set_collapsed(!self.pop.get_collapsed());
                 let h = if self.pop.get_collapsed() {
-                    72.
+                    96.
                 } else if self.pop.get_compact() {
                     240.
                 } else {
@@ -757,7 +873,7 @@ impl App {
                 if first {
                     w.set_page("Live".into());
                     self.sync();
-                    let _ = self.pop.show();
+                    self.show_assistant();
                 }
             }
             "line" => {
@@ -851,6 +967,9 @@ fn main() -> Result<(), slint::PlatformError> {
         revision: 0,
         count_revision: 0,
         write_pending: false,
+        privacy_warning: false,
+        pending_privacy: false,
+        overlay_shown: false,
         cards: Cards::default(),
         lines,
         has_draft: false,
@@ -1031,6 +1150,43 @@ mod tests {
         assert!(!page_backtrack("Inbox", 0, 0));
         assert!(!page_backtrack("Inbox", 60, 3));
         assert!(!page_backtrack("Meetings", 60, 0));
+    }
+    #[test]
+    fn patch_merge_preserves_unrelated_fields_and_rejects_bad_shapes() {
+        let existing = json!({"base": "http://127.0.0.1:8083/v1", "model": "m", "theme": "Dark",
+            "unknown": {"keep": true}});
+        let merged = merge_patch(&existing, &json!({"pinned": false})).unwrap();
+        assert_eq!(merged["pinned"], false);
+        assert_eq!(merged["base"], "http://127.0.0.1:8083/v1");
+        assert_eq!(merged["unknown"], json!({"keep": true}));
+        // Missing file starts from an empty object.
+        assert_eq!(merge_patch(&json!({}), &json!({"source": {"kind": "auto"}})).unwrap(),
+            json!({"source": {"kind": "auto"}}));
+        // Malformed or non-object documents are rejected without overwriting.
+        assert!(merge_patch(&json!([]), &json!({"pinned": true})).is_err());
+        assert!(merge_patch(&json!({}), &json!(["x"])).is_err());
+        // Credentials never reach disk.
+        let merged = merge_patch(&json!({}), &json!({"secret": "s", "key": "k", "base": "http://x/v1"})).unwrap();
+        assert!(merged.get("secret").is_none() && merged.get("key").is_none());
+        assert_eq!(merged["base"], "http://x/v1");
+    }
+    #[test]
+    fn merged_base_must_pass_url_rules() {
+        assert!(valid_base("http://127.0.0.1:8083/v1"));
+        assert!(!valid_base("https://user@example.invalid/v1?key=example"));
+        assert!(!valid_base("https://example.invalid/v1#frag"));
+        assert!(!valid_base("https://example.invalid/v1@x"));
+    }
+    #[test]
+    fn overlay_geometry_migration_uses_sixth_element_only_when_unsaved() {
+        let geometry = [10, 20, 420, 340, 1, 0];
+        // native.json has pinned → the geometry pin is ignored.
+        assert_eq!(overlay_geometry(&json!(geometry), Some(true)), Some((10, 20, 420, 340, true, true)));
+        // native.json lacks pinned → the geometry pin migrates.
+        assert_eq!(overlay_geometry(&json!(geometry), None), Some((10, 20, 420, 340, true, false)));
+        let five = [10, 20, 420, 340, 0];
+        assert_eq!(overlay_geometry(&json!(five), None), Some((10, 20, 420, 340, false, true)));
+        assert_eq!(overlay_geometry(&json!([1, 2, 3]), None), None);
     }
     #[test]
     fn source_preference_round_trips() {

@@ -134,6 +134,7 @@ component Assistant inherits Rectangle {
     in property <bool> pinned;
     in property <bool> capture-excluded;
     in property <bool> insufficient;
+    in property <bool> privacy-warning;
     in property <[string]> transcript;
     callback action(string);
 
@@ -146,14 +147,18 @@ component Assistant inherits Rectangle {
     border-width: 1px;
     border-color: Theme.border;
 
-    if root.collapsed: HorizontalLayout {
-        padding: Theme.sp-2;
-        spacing: Theme.sp-2;
-        Kicker { text: root.paused ? "Paused" : root.live ? "Listening" : "Standby"; color: root.live && !root.paused ? Theme.success : Theme.text-secondary; }
-        if root.new-answers > 0: Kicker { text: root.new-answers + " new"; color: Theme.accent; }
-        Rectangle { horizontal-stretch: 1; }
-        Action { text: root.paused ? "Resume" : "Pause"; enabled: root.live; clicked => { root.action("pause"); } }
-        Action { text: "▴"; accessible-label: "Expand"; clicked => { root.action("collapse"); } }
+    if root.collapsed: VerticalLayout {
+        spacing: 0px;
+        HorizontalLayout {
+            padding: Theme.sp-2;
+            spacing: Theme.sp-2;
+            Kicker { text: root.paused ? "Paused" : root.live ? "Listening" : "Standby"; color: root.live && !root.paused ? Theme.success : Theme.text-secondary; }
+            if root.new-answers > 0: Kicker { text: root.new-answers + " new"; color: Theme.accent; }
+            Rectangle { horizontal-stretch: 1; }
+            Action { text: root.paused ? "Resume" : "Pause"; enabled: root.live; clicked => { root.action("pause"); } }
+            Action { text: "▴"; accessible-label: "Expand"; clicked => { root.action("collapse"); } }
+        }
+        if root.privacy-warning: Label { text: "May be visible in screen shares"; color: Theme.warning; font-size: Theme.t-caption; padding: Theme.sp-2; }
     }
 
     if !root.collapsed: VerticalLayout {
@@ -172,10 +177,11 @@ component Assistant inherits Rectangle {
         if root.more-open: VerticalLayout {
             spacing: Theme.sp-1;
             CheckBox { text: "Pin on top"; checked: root.pinned; toggled => { root.action("pin"); } }
-            CheckBox { text: "Hide from screen capture"; checked: root.capture-excluded; toggled => { root.action("capture-exclude"); } }
+            CheckBox { text: "Request screen capture exclusion"; checked: root.capture-excluded; toggled => { root.action("capture-exclude"); } }
             Action { text: "End meeting"; enabled: root.busy; clicked => { root.action("stop"); } }
-            Label { text: "The assistant may be visible when you share your entire screen. Share a specific application window to keep it outside the shared content."; color: Theme.text-secondary; font-size: Theme.t-caption; wrap: word-wrap; }
+            Label { text: "Exclusion asks Windows to keep this window out of screen captures; it cannot block every capture method. Sharing a specific application window is safer than sharing your whole screen."; color: Theme.text-secondary; font-size: Theme.t-caption; wrap: word-wrap; }
         }
+        if root.privacy-warning: Label { text: "May be visible in screen shares"; color: Theme.warning; font-size: Theme.t-caption; wrap: word-wrap; }
 
         if root.insufficient && root.mode != "Transcript only": VerticalLayout {
             spacing: Theme.sp-2;
@@ -282,6 +288,7 @@ export component Desk inherits Window {
     in-out property <int> new-answers: 0;
     in-out property <bool> insufficient: false;
     in-out property <bool> capture-excluded: false;
+    in-out property <bool> privacy-warning: false;
     in-out property <float> overlay-opacity: 1;
     in-out property <string> search;
     in-out property <bool> more;
@@ -300,7 +307,7 @@ export component Desk inherits Window {
     preferred-width: overlay ? 420px : 1120px;
     preferred-height: overlay ? 320px : 760px;
     min-width: overlay ? 360px : 760px;
-    min-height: overlay ? (collapsed ? 68px : compact ? 220px : 320px) : 540px;
+    min-height: overlay ? (collapsed ? 92px : compact ? 220px : 320px) : 540px;
     background: Theme.bg;
     opacity: overlay ? overlay-opacity : 1.0;
     in-out property <string> theme: "System";
@@ -338,6 +345,7 @@ export component Desk inherits Window {
                 if root.busy: Action { text: root.live ? "End meeting" : "Cancel"; clicked => { root.action("stop"); } }
             }
             if root.warning != "" && !root.compact && !root.collapsed: Label { text: root.warning; color: Theme.warning; }
+            if root.privacy-warning: Label { text: "May be visible in screen shares"; color: Theme.warning; }
             if root.page == "Home" && !root.overlay: VerticalLayout {
                 spacing: 18px;
                 Rectangle {
@@ -431,11 +439,12 @@ export component Desk inherits Window {
                     CheckBox { text: "Larger answers"; checked <=> root.large; }
                     ComboBox { model: ["System", "Light", "Dark"]; current-value <=> root.theme; }
                 }
-                CheckBox { text: "Hide assistant from screen capture"; checked: root.capture-excluded; toggled => { root.action("capture-exclude"); } }
+                CheckBox { text: "Request screen capture exclusion"; checked: root.capture-excluded; toggled => { root.action("capture-exclude"); } }
+                Label { text: "Exclusion asks Windows to keep the assistant out of screen captures; it cannot block every capture method. Sharing a specific application window is safer."; color: Theme.text-secondary; font-size: Theme.t-caption; wrap: word-wrap; }
                 HorizontalLayout {
                     spacing: Theme.sp-2;
                     Label { text: "Assistant opacity"; color: Theme.text-secondary; }
-                    Slider { minimum: 85; maximum: 100; value: root.overlay-opacity * 100; changed(v) => { root.overlay-opacity = v / 100; } }
+                    Slider { minimum: 85; maximum: 100; value: root.overlay-opacity * 100; changed(v) => { root.overlay-opacity = v / 100; root.action("opacity"); } }
                 }
                 CheckBox { text: "Global shortcuts (restart to apply)"; checked <=> root.shortcuts; }
                 Label { text: "Ctrl + Alt + Space   Assistant     ·     Ctrl + Alt + A   Answer     ·     Ctrl + Alt + P   Pause"; }
@@ -466,6 +475,7 @@ export component Desk inherits Window {
                 pinned: root.pinned;
                 capture-excluded: root.capture-excluded;
                 insufficient: root.insufficient;
+                privacy-warning: root.privacy-warning;
                 transcript: root.transcript;
                 action(text) => { root.action(text); }
             }

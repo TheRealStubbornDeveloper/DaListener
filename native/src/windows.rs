@@ -17,9 +17,29 @@ pub fn on_screen(x: i32, y: i32) -> bool {
 }
 
 // WDA_EXCLUDEFROMCAPTURE keeps the window visible on screen but absent from
-// screen captures; WDA_NONE restores normal capture behavior.
-pub fn set_capture_excluded(hwnd: *mut core::ffi::c_void, excluded: bool) {
-    unsafe { SetWindowDisplayAffinity(hwnd, if excluded { 0x11 } else { 0x00 }) };
+// screen captures; WDA_NONE restores normal capture behavior. Reports only
+// confirmed states: enabling needs a successful set plus a 0x11 readback;
+// disabling needs a successful set to 0x00 with no contradictory readback.
+// This says nothing about capture methods Windows does not mediate.
+pub fn set_capture_excluded(hwnd: *mut core::ffi::c_void, excluded: bool) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe {
+        if SetWindowDisplayAffinity(hwnd, if excluded { 0x11 } else { 0x00 }) == 0 {
+            return false;
+        }
+        let mut affinity = 0u32;
+        if GetWindowDisplayAffinity(hwnd, &mut affinity) == 0 {
+            // Readback unavailable: only a disable, which cannot contradict.
+            return !excluded;
+        }
+        if excluded {
+            affinity == 0x11
+        } else {
+            affinity == 0x00
+        }
+    }
 }
 
 pub fn hardware() -> String {
