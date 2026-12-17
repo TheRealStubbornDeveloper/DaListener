@@ -33,13 +33,6 @@ local-fallback = [
   "faster-whisper>=1.1",
   "msvc-runtime>=14.44; platform_system == 'Windows'",
 ]
-legacy-local = [
-  "SoundCard>=0.4.3",
-  "moonshine-voice>=0.0.68",
-  "faster-whisper>=1.1",
-  "PySide6>=6.8",
-  "msvc-runtime>=14.44; platform_system == 'Windows'",
-]
 best = [
   "nvidia-cublas-cu12>=12.9; platform_system == 'Windows'",
   "nvidia-cudnn-cu12>=9.0; platform_system == 'Windows'",
@@ -55,8 +48,6 @@ rag = [
 
 [project.scripts]
 dalistener = "dalistener.dashboard.server:main"
-dalistener-dashboard = "dalistener.dashboard.server:main"
-dalistener-legacy = "dalistener.app:main"
 
 [tool.setuptools.packages.find]
 include = ["dalistener*"]
